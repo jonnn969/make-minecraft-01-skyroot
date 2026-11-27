@@ -1,90 +1,68 @@
-// Boot and the one loop: input is read every frame, the game advances in fixed 1/60 s steps and the
-// renderer paints what is there. Title, play, paused, won and lost screens.
+// Boot SKYROOT: build the game on the fixed seed, then run one fixed-step simulation with a render
+// each animation frame. `?seed=N` picks another world; `?shot=<name>` loads game/src/shots.js and
+// stages that scene instead of running the game, setting window.__shotReady once it has painted.
 //
-// ?seed=N fixes the world. ?shot=start|play|end (with &seed=N) stages that scene instead of running
-// the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, STEP, VIEW } from './config.js';
-import { createRandom } from './random.js';
-import { createGame, MODE_LOST, MODE_PAUSED, MODE_PLAY, MODE_TITLE, MODE_WON } from './game.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
-import { createRenderer } from './render.js';
-import { stageShot } from './shots.js';
+// The Game builds the World (generateWorld), Player, Camera, Input, WebGL Renderer, HUD and audio
+// itself, so this file only owns the browser loop and the page-level events.
 
-const MAX_FRAME = 0.25;
+import { Game } from './game.js';
+import { STEP } from './config.js';
+
 const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
 const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+const seed = Number.isInteger(seedParam) ? seedParam : 7;
+const shot = params.get('shot');
 
 const canvas = document.getElementById('game');
-const game = createGame(createRandom(seed));
-const renderer = createRenderer(canvas);
+const game = new Game({ canvas, seed, document });
+window.__game = game;
+window.__shotReady = false;
 
-function readBest() {
+window.addEventListener('resize', () => game.resize());
+
+/** Stage a screenshot scene and paint it for a few frames so water and motes have moved. */
+async function runShot(name) {
   try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
+    const { stageShot } = await import('./shots.js');
+    stageShot(name, game);
+  } catch (error) {
+    console.error('SKYROOT screenshot scene failed:', error);
+    window.__shotError = String(error && error.message ? error.message : error);
+    game.mode = 'title';
+    game.updateTitleCamera();
   }
-}
-
-function runShot(name) {
-  const best = stageShot(name, game);
-  const mouse = { x: VIEW.width / 2 + 40, y: VIEW.height / 2 + 30 };
   let painted = 0;
-  function paint() {
-    renderer.draw(game, mouse, best);
+  const start = performance.now();
+  function paint(now) {
+    game.hud.update(game.hudState());
+    game.render((now - start) / 1000);
     painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
+    if (painted < 10) requestAnimationFrame(paint);
     else window.__shotReady = true;
   }
   requestAnimationFrame(paint);
 }
 
-function runGame() {
-  const input = createInput(canvas, VIEW);
-  let best = readBest();
-  let accumulator = 0;
+/** The play loop: fixed 1/60 s steps, at most five per frame, then draw. */
+function runLoop() {
   let last = performance.now();
-
-  function finish() {
-    if (game.run.mode === MODE_WON && (best === 0 || game.run.time < best)) {
-      best = Math.floor(game.run.time);
-      try {
-        window.localStorage.setItem(BEST_KEY, String(best));
-      } catch {
-        // Storage can be off: the best time then lasts this visit only.
-      }
-    }
-  }
+  let accumulator = 0;
 
   function frame(now) {
     requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+    accumulator += Math.min((now - last) / 1000, 0.1);
     last = now;
-    const actions = input.takeActions();
-    const { run } = game;
-    if (actions & ACTION_CONFIRM && (run.mode === MODE_TITLE || run.mode === MODE_WON || run.mode === MODE_LOST)) {
-      game.reset();
-      run.mode = MODE_PLAY;
-      input.takeClicks();
-    } else if (actions & ACTION_PAUSE && run.mode === MODE_PLAY) run.mode = MODE_PAUSED;
-    else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && run.mode === MODE_PAUSED) run.mode = MODE_PLAY;
-    while (accumulator >= STEP) {
-      const clicks = input.takeClicks();
-      const before = run.mode;
-      game.step(STEP, { move: input.move(), jump: input.jump(), slot: input.takeSlot(), dig: clicks.dig, place: clicks.place, mouse: input.mouse });
-      if (before === MODE_PLAY && run.mode !== MODE_PLAY && run.mode !== MODE_PAUSED) finish();
+    let steps = 0;
+    while (accumulator >= STEP && steps < 5) {
+      game.update(STEP);
       accumulator -= STEP;
+      steps += 1;
     }
-    renderer.draw(game, input.mouse, best);
+    game.render(now / 1000);
   }
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && game.run.mode === MODE_PLAY) game.run.mode = MODE_PAUSED;
-  });
   requestAnimationFrame(frame);
 }
 
-if (shot) runShot(shot);
-else runGame();
+if (shot) await runShot(shot);
+else runLoop();

@@ -1,78 +1,138 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one starts a fresh world from the seed
-// and plays the real rules forward: the digger walks, digs a shaft down toward the nearest gems and
-// builds a few blocks (the sand falls, as the twist says), so the same seed always gives the same frame.
-import { GEM, LAVA, STEP } from './config.js';
-import { MODE_PLAY, MODE_TITLE } from './game.js';
+// The four screenshot scenes behind ?shot=cover|skyroot|flip|portal. Each one stages the real
+// game — same world, same renderer, same HUD — by building or opening a few blocks and placing the
+// camera, then leaves it for main.js to paint. Nothing here is a mock-up: the cover really is the
+// generated world seen from the valley, the portal scene really opens the arch, and the flip scene
+// really sits above the gravity line with the camera rolled over.
+//
+// Camera angles use the same convention as camera.js: yaw 0 looks down -Z, pitch is up.
 
-/** Hold the controls for `seconds` of play. */
-function play(game, seconds, controls) {
-  for (let t = 0; t < seconds; t += STEP) game.step(STEP, { move: 0, jump: false, slot: -1, dig: false, place: false, mouse: { x: 0, y: 0 }, ...controls });
+import { B } from './blocks.js';
+
+/** Point the camera at a world position from a world position. */
+function lookAt(camera, from, target) {
+  camera.setPosition(from[0], from[1], from[2]);
+  const dx = target[0] - from[0];
+  const dy = target[1] - from[1];
+  const dz = target[2] - from[2];
+  const length = Math.hypot(dx, dy, dz) || 1;
+  camera.pitch = Math.asin(dy / length);
+  camera.yaw = Math.atan2(-dx / length, -dz / length);
 }
 
-/** Dig straight down under the digger (both columns its body stands on) `depth` tiles, a tile at a time, falling as it goes. */
-function digDown(game, depth) {
-  for (let i = 0; i < depth; i += 1) {
-    const b = game.player.body;
-    const y = Math.floor(b.y + 1.75);
-    game.digAt(Math.floor(b.x), y);
-    game.digAt(Math.floor(b.x + 0.74), y);
-    play(game, 0.3, {});
+/** The highest solid cell at a column, or a sensible default. */
+function groundY(world, x, z) {
+  for (let y = world.height - 1; y >= 0; y -= 1) {
+    if (world.isSolid(x, y, z)) return y;
   }
+  return 20;
 }
 
-/** Dig the cells beside the digger, `steps` columns toward `side` (-1 or 1), walking into the gap. */
-function tunnel(game, side, steps) {
-  for (let i = 0; i < steps; i += 1) {
-    const b = game.player.body;
-    const x = Math.floor(b.x + 0.35) + side;
-    const y = Math.floor(b.y + 1.2);
-    game.digAt(x, y);
-    game.digAt(x, y - 1);
-    play(game, 0.1, { move: side });
-  }
+/** Reset the run UI for a staged frame. */
+function prepare(game) {
+  game.mode = 'play';
+  game.help = false;
+  game.message = '';
+  game.messageTimer = 0;
+  game.target = null;
+  game.renderer.highlight = null;
+  game.camera.fov = 76;
+  game.camera.roll = 0;
+  game.player.inverted = false;
+  game.player.zone = 'normal';
+  game.crystals = 0;
 }
+
+/** Stand the player quietly on solid ground so the HUD reads a real run. */
+function standAt(game, x, z) {
+  const ground = groundY(game.world, Math.floor(x), Math.floor(z));
+  game.player.reset({ x, y: ground + 1, z });
+}
+
+/** Raise a skyroot tower from the ground, ending in a crystal tip. */
+function growTower(game, x, z, height) {
+  const ground = groundY(game.world, x, z) + 1;
+  for (let i = 0; i < height; i += 1) {
+    game.world.set(x, ground + i, z, B.SKYROOT);
+  }
+  game.world.set(x, ground + height, z, B.CRYSTAL);
+  return ground + height;
+}
+
+/** Fill the portal interior with light, as collecting the fifth crystal does. */
+function openPortal(game) {
+  for (const cell of game.portalCells) game.world.set(cell.x, cell.y, cell.z, B.PORTAL);
+  game.portalOpen = true;
+}
+
+const SCENES = {
+  /** Wide shot from the valley: islands, the climbing waterfalls and the crystals beneath them. */
+  cover(game) {
+    prepare(game);
+    game.crystals = 2;
+    standAt(game, 16, 62);
+    lookAt(game.camera, [12, 30, 66], [48, 43, 45]);
+    game.camera.fov = 74;
+    game.renderer.highlight = { x: game.world.meta.crystals[0][0], y: game.world.meta.crystals[0][1], z: game.world.meta.crystals[0][2] };
+  },
+
+  /** A grown skyroot tower beside a younger one, rising toward the floating island above. */
+  skyroot(game) {
+    prepare(game);
+    game.crystals = 1;
+    const tip = growTower(game, 26, 30, 12);
+    const second = growTower(game, 33, 35, 5);
+    const ground = groundY(game.world, 26, 30);
+    game.world.set(32, groundY(game.world, 32, 34) + 1, 34, B.DIRT);
+    game.world.set(32, groundY(game.world, 32, 34) + 2, 34, B.SAND);
+    standAt(game, 13, 18);
+    const camY = groundY(game.world, 11, 15) + 3.2;
+    lookAt(game.camera, [11, camY, 15], [30, 44, 34]);
+    game.camera.fov = 72;
+    game.renderer.highlight = { x: 26, y: tip, z: 30 };
+    game.say('Hold Space beside a skyroot tower to ride it up.', 30);
+    void second;
+  },
+
+  /** In the inverted zone, camera rolled over, island underside and waterfall above the player. */
+  flip(game) {
+    prepare(game);
+    game.crystals = 3;
+    game.player.inverted = true;
+    game.player.zone = 'inverted';
+    game.player.reset({ x: 58, y: 38.2, z: 52 });
+    lookAt(game.camera, [60, 38.6, 54], [47, 42, 44]);
+    game.camera.roll = Math.PI;
+    game.camera.fov = 82;
+    const crystal = game.world.meta.crystals[0];
+    game.renderer.highlight = { x: crystal[0], y: crystal[1], z: crystal[2] };
+    game.say('GRAVITY FLIPPED — the sky pulls you up', 30);
+  },
+
+  /** The opened portal on the plateau, with crystals on pedestals either side. */
+  portal(game) {
+    prepare(game);
+    game.crystals = 5;
+    openPortal(game);
+    const base = game.world.meta.portal.y;
+    for (const x of [65, 75]) {
+      const ground = groundY(game.world, x, 64);
+      game.world.set(x, ground + 1, 64, B.STONE);
+      game.world.set(x, ground + 2, 64, B.CRYSTAL);
+    }
+    standAt(game, 70, 74);
+    lookAt(game.camera, [76, base + 3.6, 73], [70, base + 2.6, 61]);
+    game.camera.fov = 72;
+    game.renderer.highlight = null;
+  },
+};
 
 /**
- * Set `game` to the named scene (start, play or end; any other name is start), returning the best time
- * the screen shows.
+ * Stage the named scene on `game` (unknown names fall back to the cover). The world is edited in
+ * place; the mesh rebuilds on the next render, which main.js performs.
  */
 export function stageShot(name, game) {
-  game.reset();
-  if (name !== 'play' && name !== 'end') {
-    game.run.mode = MODE_TITLE;
-    return 0;
-  }
-  game.run.mode = MODE_PLAY;
-  play(game, 0.5, {});
-  // Walk to the column above the shallowest gem and dig down to its row, then tunnel to it.
-  const b = game.player.body;
-  const gems = game.world.state.gems.slice().sort((p, q) => p[1] - q[1] || Math.abs(p[0] - b.x) - Math.abs(q[0] - b.x));
-  const [gx, gy] = gems[0];
-  const side = gx > b.x ? 1 : -1;
-  for (let i = 0; i < 400 && Math.floor(game.player.body.x + 0.35) !== gx - side * 3; i += 1) play(game, 0.05, { move: side, jump: true });
-  play(game, 0.6, {});
-  digDown(game, Math.max(0, gy - Math.floor(game.player.body.y + 1.7) + 1));
-  tunnel(game, side, 4);
-  if (game.world.get(gx, gy) === GEM) game.digAt(gx, gy);
-  // Build a short stair back up: dirt, then sand on it, which holds; sand placed over the gap would drop.
-  game.run.slot = 0;
-  const px = Math.floor(game.player.body.x + 0.35) - side;
-  const py = Math.floor(game.player.body.y);
-  game.placeAt(px, py);
-  game.run.slot = 1;
-  game.placeAt(px, py - 1);
-  play(game, 1.2, {});
-  game.run.time += 71;
-  game.run.message = `Gem ${game.run.gems} of 6`;
-  if (name === 'end') {
-    // Head for the nearest lava pool and dig down into it, as a greedy digger does: the run ends in the lava.
-    let lavaX = -1;
-    for (let x = 0; x < game.world.width; x += 1) if (game.world.get(x, game.world.height - 3) === LAVA && (lavaX < 0 || Math.abs(x - game.player.body.x) < Math.abs(lavaX - game.player.body.x))) lavaX = x;
-    const way = lavaX > game.player.body.x ? 1 : -1;
-    for (let i = 0; i < 60 && (lavaX + 0.5 - (game.player.body.x + 0.375)) * way > 0.5; i += 1) tunnel(game, way, 1);
-    for (let i = 0; i < 60 && game.run.mode === MODE_PLAY; i += 1) digDown(game, 1);
-    game.run.time += 40;
-  }
-  return 0;
+  const scene = SCENES[name] ?? SCENES.cover;
+  scene(game);
+  game.renderer.rebuild();
+  game.hud.update(game.hudState());
 }
-

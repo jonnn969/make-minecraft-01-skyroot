@@ -1,43 +1,48 @@
-// Every tuning number of Pocket Quarry in one place: the world's size, the blocks, the player's
-// body and speed, and how far it reaches. Tiles are the unit of length; seconds the unit of time.
+// SKYROOT's tuning, in one place. Distances are blocks, times are seconds.
+//
+// This file is the design's numbers; worldgen, player and game each read their own constants for
+// now, so change both here and there when tuning something that already has a local copy.
 
-/** The fixed simulation step, in seconds. */
+import { B } from './blocks.js';
+
+/** The fixed simulation step the main loop advances the game by. */
 export const STEP = 1 / 60;
-/** The drawing surface, in pixels; the canvas is scaled to the window. */
-export const VIEW = { width: 1280, height: 720 };
-/** One tile on screen, in pixels. */
-export const TILE = 32;
-/** The world, in tiles. */
-export const WORLD = { width: 72, height: 44, surface: 14 };
-/** How many gems a world hides, and how many lava pools lie at its bottom. */
-export const GEMS = 6;
-export const LAVA_POOLS = 4;
-/** Every this many seconds each loose block with air under it falls one tile: the twist. */
-export const FALL_EVERY = 0.12;
 
-export const AIR = 0;
-export const GRASS = 1;
-export const DIRT = 2;
-export const STONE = 3;
-export const SAND = 4;
-export const GEM = 5;
-export const LAVA = 6;
-export const BEDROCK = 7;
+/** The voxel world's size. */
+export const WORLD = { width: 128, height: 64, depth: 128 };
 
-/** Each block kind: its name, its flat colour, whether it is solid, and whether it falls when nothing holds it. */
-export const BLOCKS = [
-  { name: 'Air', color: null, solid: false, loose: false },
-  { name: 'Grass', color: '#4f9a3a', solid: true, loose: false },
-  { name: 'Dirt', color: '#8a5a36', solid: true, loose: false },
-  { name: 'Stone', color: '#7b7f87', solid: true, loose: false },
-  { name: 'Sand', color: '#d8c27a', solid: true, loose: true },
-  { name: 'Gem', color: '#43d1e0', solid: true, loose: false },
-  { name: 'Lava', color: '#e2541c', solid: false, loose: false },
-  { name: 'Bedrock', color: '#2c2d33', solid: true, loose: false },
+/** Everything below this height is lake water and beach. */
+export const SEA_LEVEL = 20;
+
+/** Above this height gravity pulls up, toward the floating islands; below it, down. */
+export const GRAVITY_BOUNDARY = 36;
+
+/** The world is generated from this seed so the screenshots and every run match. */
+export const WORLD_SEED = 7;
+
+/** The nine blocks in the hotbar, keys 1 to 9. */
+export const HOTBAR = [
+  B.SKYROOT,
+  B.DIRT,
+  B.STONE,
+  B.SAND,
+  B.WOOD,
+  B.LEAVES,
+  B.CANOPY,
+  B.GRASS,
+  B.CRYSTAL,
 ];
 
-/** The blocks the player can place, in hotbar order (keys 1 to 3); grass digs out as dirt. */
-export const HOTBAR = [DIRT, SAND, STONE];
+/** A planted skyroot climbs one block every this many seconds. */
+export const SKYROOT_GROWTH_INTERVAL = 0.6;
 
-export const PLAYER = { width: 0.75, height: 1.7, speed: 6, jump: 11.5, gravity: 32, reach: 4.5 };
-export const BEST_KEY = 'pocket-quarry-best';
+/** How many blocks a planted skyroot climbs before its crystal tip. */
+export const SKYROOT_MAX_HEIGHT = 12;
+
+/** Sky crystals needed to open the portal home. */
+export const CRYSTAL_GOAL = 5;
+
+/** Camera and interaction reach. */
+export const CAMERA_FOV = 72;
+export const REACH = 5;
+export const MOUSE_SENSITIVITY = 0.0022;
