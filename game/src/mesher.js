@@ -2,21 +2,24 @@
 // neighbouring cell is see-through (air, water, portal) and, for see-through blocks, only when the
 // neighbour is a different block, so a lake does not draw its own inner walls.
 //
-// Each vertex carries its world position, face normal, a colour already shaded per face (tops
-// bright, undersides dark, sides in between) with a small per-block grain, and the block's emissive
-// strength. Solid faces are indexed first and see-through faces after `waterStart`, so the renderer
-// can draw the solid world, then the outline, then blend water and portal on top.
+// Each vertex carries its world position, face normal, a colour already shaded per face with a
+// strong light step (tops bright, the two sunlit sides next, the shaded sides dimmer, undersides
+// darkest) plus a small per-block grain, and the block's emissive strength. The wide spread between
+// the brightest and darkest face is what makes the block edges read at a glance: a lit top against a
+// near-black underside turns a flat island rim into a stack of visible steps.
+// Solid faces are indexed first and see-through faces after `waterStart`, so the renderer can draw
+// the solid world, then the outline, then blend water and portal on top.
 
 import { B, BLOCKS } from './blocks.js';
 
 // Corners are counter-clockwise seen from outside the block, so the faces wind front-side out.
 const FACES = [
-  { n: [1, 0, 0], shade: 0.82, corners: [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]] },
-  { n: [-1, 0, 0], shade: 0.68, corners: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]] },
-  { n: [0, 1, 0], shade: 1.04, corners: [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]] },
-  { n: [0, -1, 0], shade: 0.5, corners: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]] },
-  { n: [0, 0, 1], shade: 0.9, corners: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]] },
-  { n: [0, 0, -1], shade: 0.74, corners: [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]] },
+  { n: [1, 0, 0], shade: 0.86, corners: [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]] },
+  { n: [-1, 0, 0], shade: 0.56, corners: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]] },
+  { n: [0, 1, 0], shade: 1.16, corners: [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]] },
+  { n: [0, -1, 0], shade: 0.4, corners: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]] },
+  { n: [0, 0, 1], shade: 0.96, corners: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]] },
+  { n: [0, 0, -1], shade: 0.66, corners: [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]] },
 ];
 
 /** A stable 0..1 hash of a cell, used for the grain that keeps large faces from looking flat. */

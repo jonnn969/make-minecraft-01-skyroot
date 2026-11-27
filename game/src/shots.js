@@ -133,6 +133,8 @@ const SCENES = {
 export function stageShot(name, game) {
   const scene = SCENES[name] ?? SCENES.cover;
   scene(game);
+  // The staged run counts real crystals, so the portal's glow matches what the scene shows.
+  game.setPortalGlow(game.crystals);
   game.renderer.rebuild();
   game.hud.update(game.hudState());
 }

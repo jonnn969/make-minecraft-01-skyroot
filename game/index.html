@@ -56,16 +56,27 @@
     clip-path: polygon(50% 0, 100% 35%, 78% 100%, 22% 100%, 0 35%);
     filter: drop-shadow(0 0 8px rgba(143, 245, 255, 0.9));
   }
-  #hud-crystal-count { font-size: 22px; font-weight: 700; letter-spacing: 0.06em; line-height: 1; }
-  .hud-crystal-caption { font-size: 10px; letter-spacing: 0.24em; opacity: 0.7; margin-top: 4px; }
-  #hud-crystal-pips { display: flex; gap: 5px; margin-left: 6px; }
+  #hud-crystal-count {
+    font-size: 30px; font-weight: 800; letter-spacing: 0.04em; line-height: 1;
+    color: #f2fdff; text-shadow: 0 0 18px rgba(143, 245, 255, 0.65), 0 1px 4px #000;
+  }
+  .hud-crystal-caption { font-size: 10px; letter-spacing: 0.24em; opacity: 0.72; margin-top: 4px; }
+  #hud-crystal-pips { display: flex; align-items: center; gap: 7px; margin-left: 8px; }
   .hud-pip {
-    width: 9px; height: 14px; clip-path: polygon(50% 0, 100% 35%, 78% 100%, 22% 100%, 0 35%);
-    background: rgba(143, 245, 255, 0.16); border: 1px solid rgba(143, 245, 255, 0.35);
+    width: 15px; height: 23px; clip-path: polygon(50% 0, 100% 35%, 78% 100%, 22% 100%, 0 35%);
+    background: rgba(143, 245, 255, 0.14); border: 1px solid rgba(143, 245, 255, 0.35);
+    transition: background 0.2s, box-shadow 0.2s;
   }
   .hud-pip.is-filled {
-    background: linear-gradient(160deg, #ffffff, var(--cyan) 60%, #3aa5bd);
-    border-color: transparent; box-shadow: 0 0 10px rgba(143, 245, 255, 0.75);
+    background: linear-gradient(160deg, #ffffff, var(--cyan) 55%, #3aa5bd);
+    border-color: transparent;
+    box-shadow: 0 0 16px rgba(143, 245, 255, 0.95), 0 0 4px #ffffff;
+    animation: pip-pop 0.45s ease-out;
+  }
+  @keyframes pip-pop {
+    0% { transform: scale(0.6) rotate(-8deg); filter: brightness(2.2); }
+    55% { transform: scale(1.45) rotate(4deg); }
+    100% { transform: scale(1) rotate(0deg); filter: brightness(1); }
   }
 
   #hud-gravity {
@@ -74,14 +85,34 @@
     backdrop-filter: blur(6px); transition: border-color 0.25s, box-shadow 0.25s;
   }
   #hud-gravity-arrow {
-    width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%;
-    font-size: 20px; color: #9fe9ff; background: rgba(143, 245, 255, 0.08);
-    border: 1px solid rgba(143, 245, 255, 0.4); transition: transform 0.35s, color 0.35s;
+    width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%;
+    font-size: 24px; font-weight: 700; color: #9fe9ff; background: rgba(143, 245, 255, 0.1);
+    border: 1px solid rgba(143, 245, 255, 0.45);
+    transition: transform 0.4s cubic-bezier(0.3, 1.6, 0.5, 1), color 0.35s, box-shadow 0.35s;
   }
-  #hud-gravity-label { font-size: 13px; font-weight: 700; letter-spacing: 0.16em; }
-  .hud-gravity-sub { font-size: 10px; letter-spacing: 0.12em; opacity: 0.62; margin-top: 3px; }
-  #hud-gravity.is-flipped { border-color: rgba(200, 168, 255, 0.65); box-shadow: 0 0 26px rgba(200, 168, 255, 0.25); }
-  #hud-gravity.is-flipped #hud-gravity-arrow { color: var(--violet); border-color: rgba(200, 168, 255, 0.7); transform: rotate(180deg); }
+  #hud-gravity-label { font-size: 14px; font-weight: 800; letter-spacing: 0.18em; }
+  .hud-gravity-sub { font-size: 10px; letter-spacing: 0.12em; opacity: 0.66; margin-top: 3px; }
+  #hud-gravity.is-flipped { border-color: rgba(200, 168, 255, 0.75); box-shadow: 0 0 30px rgba(200, 168, 255, 0.3); }
+  #hud-gravity.is-flipped #hud-gravity-label { color: #e3d4ff; }
+  #hud-gravity.is-flipped #hud-gravity-arrow {
+    color: #e2ccff; border-color: rgba(200, 168, 255, 0.8); transform: rotate(180deg);
+    box-shadow: 0 0 18px rgba(200, 168, 255, 0.55);
+  }
+  #hud-gravity.is-flipping { animation: gravity-flip 0.55s ease-out; }
+  @keyframes gravity-flip {
+    0% { transform: scale(1); }
+    30% { transform: scale(1.08); }
+    100% { transform: scale(1); }
+  }
+
+  /* Gold wash around the screen edge when a sky crystal is taken. */
+  #hud-flash { position: absolute; inset: 0; opacity: 0; }
+  #hud-flash.is-gold { animation: crystal-flash 0.7s ease-out; }
+  @keyframes crystal-flash {
+    0% { opacity: 0; box-shadow: inset 0 0 0 0 rgba(255, 208, 108, 0); }
+    14% { opacity: 1; box-shadow: inset 0 0 170px 44px rgba(255, 206, 108, 0.85), inset 0 0 0 3px rgba(255, 226, 150, 0.8); }
+    100% { opacity: 0; box-shadow: inset 0 0 90px 8px rgba(255, 206, 108, 0); }
+  }
 
   #hud-toast {
     position: absolute; top: 104px; left: 50%; transform: translate(-50%, -6px);
@@ -200,6 +231,7 @@
 <canvas id="game" aria-label="SKYROOT: a voxel sky where you mine, build and climb growing roots to floating islands"></canvas>
 
 <div id="hud-root">
+  <div id="hud-flash"></div>
   <div id="hud-crosshair"></div>
   <div id="hud-target"></div>
 
@@ -212,11 +244,11 @@
     <div id="hud-crystal-pips"></div>
   </div>
 
-  <div id="hud-gravity" class="hud-play">
+  <div id="hud-gravity" class="hud-play" aria-live="polite">
     <div id="hud-gravity-arrow">↓</div>
     <div>
-      <div id="hud-gravity-label">NORMAL GRAVITY</div>
-      <div class="hud-gravity-sub">feet on the ground</div>
+      <div id="hud-gravity-label">NORMAL SKY</div>
+      <div id="hud-gravity-sub" class="hud-gravity-sub">gravity pulls down</div>
     </div>
   </div>
 

@@ -96,6 +96,10 @@ export class Game {
     this.target = null;
     this.meshDirty = false;
     this.renderer.highlight = null;
+    // The portal is a light source from the first frame, dim while it is shut and brighter with
+    // every crystal; the arch's centre is where the renderer's halo blooms.
+    this.renderer.portal = [this.world.meta.portal.x, this.world.meta.portal.y + 2, this.world.meta.portal.z];
+    this.setPortalGlow(0);
     this.renderer.rebuild();
 
     // The stumps worldgen left on the mainland start climbing right away, so the first towers the
@@ -127,6 +131,11 @@ export class Game {
     this.input.requestLock();
     this.say('A new sky. Find the five crystals.');
     this.hud.update(this.hudState());
+  }
+
+  /** Dim the portal's halo and surface while crystals are missing, bright at five. */
+  setPortalGlow(crystals) {
+    this.renderer.portalGlow = this.portalOpen ? 2.3 : 0.18 + crystals * 0.34;
   }
 
   say(text, seconds = 2.6) {
@@ -221,7 +230,17 @@ export class Game {
     }
   }
 
-  /** A sky crystal was reached: remove it, count it, chime, and open the portal at five. */
+  /** What the arch is doing at this many crystals, so the collection message has a voice. */
+  static crystalNote(count) {
+    switch (count) {
+      case 1: return 'the portal stirs';
+      case 2: return 'the portal hums louder';
+      case 3: return 'light leaks through the arch';
+      default: return 'the arch is almost awake';
+    }
+  }
+
+  /** A sky crystal was reached: remove it, count it, flash the edge, chime, and open the portal at five. */
   collectCrystal(x, y, z) {
     if (this.world.get(x, y, z) !== B.CRYSTAL) return;
     this.world.set(x, y, z, B.AIR);
@@ -229,11 +248,13 @@ export class Game {
     this.naturalCrystals.delete(cellKey(x, y, z));
     this.crystals += 1;
     this.inventory[B.CRYSTAL] = (this.inventory[B.CRYSTAL] ?? 0) + 1;
+    this.setPortalGlow(this.crystals);
     this.audio.playCrystal();
     if (this.crystals >= TOTAL_CRYSTALS) {
       this.activatePortal();
     } else {
-      this.say(`Sky crystal ${this.crystals} of ${TOTAL_CRYSTALS}`);
+      this.hud.flashCrystal();
+      this.say(`Crystal ${this.crystals}/${TOTAL_CRYSTALS} — ${Game.crystalNote(this.crystals)}`, 2.9);
     }
   }
 
@@ -243,6 +264,8 @@ export class Game {
     this.portalOpen = true;
     for (const cell of this.portalCells) this.world.set(cell.x, cell.y, cell.z, B.PORTAL);
     this.meshDirty = true;
+    this.setPortalGlow(TOTAL_CRYSTALS);
+    this.hud.flashCrystal();
     this.audio.playPortal();
     this.say('The Sky Portal is open — step through the arch.', 4);
   }

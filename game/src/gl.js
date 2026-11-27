@@ -2,8 +2,14 @@
 //
 // Three small programs do the work:
 //   sky   - a full-screen quad whose rays give a gradient, a low sun and drifting clouds;
-//   solid - the world's opaque faces, with fog toward the horizon, per-face grain and emissive glow;
+//   solid - the world's opaque faces, with per-face grain, emissive glow and two fogs: one with
+//           distance toward the horizon, one with height so the floating islands fade into the sky
+//           and read as far above the valley;
 //   water - blended faces with upward-scrolling stripes, used for water (and the portal's surface).
+//
+// The portal is a light source of its own: the solid pass gets a violet halo around the arch whose
+// strength the game raises with every crystal collected, and the portal's own surface brightens with
+// it, so the way home visibly wakes up as the run goes on.
 // A fourth tiny program draws the white box around the block the player is aiming at.
 //
 // The camera is a plain { x, y, z, yaw, pitch, fov } object; yaw 0 looks down -Z.
@@ -108,6 +114,9 @@ varying float vEmissive;
 varying float vDistance;
 uniform vec3 uFogColor;
 uniform float uFogNear, uFogFar;
+uniform float uFogHeightNear, uFogHeightFar;
+uniform vec3 uPortal;
+uniform float uPortalGlow;
 uniform float uTime;
 
 float grain(vec3 p) {
@@ -126,7 +135,15 @@ void main() {
   // Emissive blocks (crystal, skyroot, canopy) add their own colour and a soft cyan bleed.
   col += vColor * vEmissive * 0.85;
   col += vec3(0.10, 0.42, 0.46) * vEmissive * 0.22;
-  float fog = smoothstep(uFogNear, uFogFar, vDistance);
+  // The open portal throws violet light on the stone and grass around it. uPortalGlow climbs with
+  // every crystal, so the arch goes from a faint shimmer to a pool of light at five.
+  vec3 toPortal = vWorld + 0.5 - uPortal;
+  float halo = uPortalGlow * exp(-dot(toPortal, toPortal) * 0.1) * 0.2;
+  col += vec3(0.56, 0.38, 1.0) * halo;
+  // Fog: distance pulls colour toward the horizon, height lifts the same haze over the islands.
+  float fogDist = smoothstep(uFogNear, uFogFar, vDistance);
+  float fogHeight = smoothstep(uFogHeightNear, uFogHeightFar, vWorld.y) * 0.72;
+  float fog = 1.0 - (1.0 - fogDist) * (1.0 - fogHeight);
   col = mix(col, uFogColor, fog);
   gl_FragColor = vec4(col, 1.0);
 }`;
@@ -140,6 +157,8 @@ varying float vEmissive;
 varying float vDistance;
 uniform vec3 uFogColor;
 uniform float uFogNear, uFogFar;
+uniform float uFogHeightNear, uFogHeightFar;
+uniform float uGlow;
 uniform float uTime;
 
 void main() {
@@ -148,12 +167,18 @@ void main() {
   vec3 col = vColor * (0.78 + 0.38 * band);
   float alpha = 0.5 + 0.26 * band;
   if (vEmissive > 0.5) {
-    // The portal uses the same blended pass: a slow violet shimmer rather than water stripes.
+    // The portal uses the same blended pass: a slow violet shimmer rather than water stripes, and
+    // it burns brighter and more solid with each crystal the player brings home (uGlow).
     float swirl = 0.5 + 0.5 * sin(vWorld.y * 3.0 + uTime * 2.2 + vWorld.x * 1.7);
-    col = vColor * (1.15 + 0.5 * swirl);
-    alpha = 0.62 + 0.24 * swirl;
+    // A soft, bounded burn: two thirds brighter at the brightest crystal, never a white-out.
+    float burn = 1.0 + (uGlow - 1.0) * 0.3;
+    col = vColor * (1.15 + 0.5 * swirl) * burn;
+    col += vec3(0.2, 0.09, 0.34) * (uGlow - 1.0) * 0.5;
+    alpha = clamp((0.62 + 0.24 * swirl) * (0.8 + 0.14 * uGlow), 0.0, 0.95);
   }
-  float fog = smoothstep(uFogNear, uFogFar, vDistance);
+  float fogDist = smoothstep(uFogNear, uFogFar, vDistance);
+  float fogHeight = smoothstep(uFogHeightNear, uFogHeightFar, vWorld.y) * 0.72;
+  float fog = 1.0 - (1.0 - fogDist) * (1.0 - fogHeight);
   col = mix(col, uFogColor, fog);
   alpha = mix(alpha, 0.0, fog * 0.35);
   gl_FragColor = vec4(col, alpha);
@@ -303,6 +328,9 @@ export class Renderer {
     this.needsRebuild = false;
     /** The cell to draw the aim box around, or null. Set by the game each frame. */
     this.highlight = null;
+    /** The portal's centre, and how strongly it lights the stone around it (the game raises it). */
+    this.portal = [0, 0, 0];
+    this.portalGlow = 1;
     this.time = 0;
     this.bufferSize = { width: 0, height: 0 };
   }
@@ -318,8 +346,14 @@ export class Renderer {
     this.waterProgram = program(gl, WORLD_VERT, WATER_FRAG);
     this.outlineProgram = program(gl, OUTLINE_VERT, OUTLINE_FRAG);
 
-    this.solidUniforms = uniforms(gl, this.solidProgram, ['uViewProjection', 'uEye', 'uFogColor', 'uFogNear', 'uFogFar', 'uTime']);
-    this.waterUniforms = uniforms(gl, this.waterProgram, ['uViewProjection', 'uEye', 'uFogColor', 'uFogNear', 'uFogFar', 'uTime']);
+    this.solidUniforms = uniforms(gl, this.solidProgram, [
+      'uViewProjection', 'uEye', 'uFogColor', 'uFogNear', 'uFogFar',
+      'uFogHeightNear', 'uFogHeightFar', 'uPortal', 'uPortalGlow', 'uTime',
+    ]);
+    this.waterUniforms = uniforms(gl, this.waterProgram, [
+      'uViewProjection', 'uEye', 'uFogColor', 'uFogNear', 'uFogFar',
+      'uFogHeightNear', 'uFogHeightFar', 'uGlow', 'uTime',
+    ]);
     this.skyUniforms = uniforms(gl, this.skyProgram, ['uForward', 'uRight', 'uUp', 'uTanHalfFov', 'uAspect', 'uTime', 'uHorizon', 'uZenith', 'uFog']);
     this.outlineUniforms = uniforms(gl, this.outlineProgram, ['uViewProjection', 'uOrigin', 'uColor']);
 
@@ -451,8 +485,14 @@ export class Renderer {
     gl.uniformMatrix4fv(uniformSet.uViewProjection, false, viewProjection);
     gl.uniform3f(uniformSet.uEye, camera.x, camera.y, camera.z);
     gl.uniform3fv(uniformSet.uFogColor, FOG_COLOR);
-    gl.uniform1f(uniformSet.uFogNear, 34);
-    gl.uniform1f(uniformSet.uFogFar, 145);
+    gl.uniform1f(uniformSet.uFogNear, 30);
+    gl.uniform1f(uniformSet.uFogFar, 138);
+    // Height fog: the islands above the valley fade into the sky instead of floating in front of it.
+    gl.uniform1f(uniformSet.uFogHeightNear, 40);
+    gl.uniform1f(uniformSet.uFogHeightFar, 92);
+    if (uniformSet.uPortal) gl.uniform3fv(uniformSet.uPortal, this.portal);
+    if (uniformSet.uPortalGlow) gl.uniform1f(uniformSet.uPortalGlow, this.portalGlow);
+    if (uniformSet.uGlow) gl.uniform1f(uniformSet.uGlow, this.portalGlow);
     gl.uniform1f(uniformSet.uTime, time);
     if (blended) {
       gl.enable(gl.BLEND);

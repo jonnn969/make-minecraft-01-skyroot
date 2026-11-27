@@ -1,9 +1,13 @@
 // The screen furniture of SKYROOT. It owns no game rules: every frame the game hands it a plain
 // state object and the HUD writes only the parts that changed into the page.
 //
-// Expected markup (see index.html): #hud-root with #hud-crosshair, #hud-target,
-// #hud-crystal-count, #hud-crystal-pips, #hud-gravity (with -arrow and -label), #hud-hotbar,
+// Expected markup (see index.html): #hud-root with #hud-flash, #hud-crosshair, #hud-target,
+// #hud-crystal-count, #hud-crystal-pips, #hud-gravity (with -arrow, -label and -sub), #hud-hotbar,
 // #hud-toast, #hud-portal, #hud-win (with -stats) and #hud-help. Slots are created here.
+//
+// Two moments get a little theatre rather than a plain text swap: crossing the gravity line flips the
+// compass arrow over and bumps the panel, and taking a crystal flashes the screen edge gold and pops
+// one more gem lit in the counter.
 //
 // state = {
 //   mode: 'title' | 'play' | 'won',
@@ -27,9 +31,11 @@ export class Hud {
     this.target = byId('hud-target');
     this.crystalCount = byId('hud-crystal-count');
     this.crystalPips = byId('hud-crystal-pips');
+    this.flash = byId('hud-flash');
     this.gravity = byId('hud-gravity');
     this.gravityArrow = byId('hud-gravity-arrow');
     this.gravityLabel = byId('hud-gravity-label');
+    this.gravitySub = byId('hud-gravity-sub');
     this.hotbar = byId('hud-hotbar');
     this.toast = byId('hud-toast');
     this.portal = byId('hud-portal');
@@ -111,8 +117,15 @@ export class Hud {
     if (this.gravity && state.gravity !== last.gravity) {
       const flipped = state.gravity === 'FLIPPED';
       this.gravity.classList.toggle('is-flipped', flipped);
-      if (this.gravityArrow) this.gravityArrow.textContent = flipped ? '↑' : '↓';
-      if (this.gravityLabel) this.gravityLabel.textContent = flipped ? 'FLIPPED GRAVITY' : 'NORMAL GRAVITY';
+      // The arrow is drawn pointing down and rotated by CSS when the sky turns over; the short bump
+      // on the panel makes the crossing unmistakable, but the first label set is not a crossing.
+      if (last.gravity === 'NORMAL' || last.gravity === 'FLIPPED') {
+        this.gravity.classList.remove('is-flipping');
+        void this.gravity.offsetWidth;
+        this.gravity.classList.add('is-flipping');
+      }
+      if (this.gravityLabel) this.gravityLabel.textContent = flipped ? 'FLIPPED SKY' : 'NORMAL SKY';
+      if (this.gravitySub) this.gravitySub.textContent = flipped ? 'gravity pulls you up' : 'gravity pulls down';
       last.gravity = state.gravity;
     }
 
@@ -165,6 +178,17 @@ export class Hud {
     }
 
     if (this.crosshair) this.crosshair.classList.toggle('is-hidden', state.mode !== 'play');
+  }
+
+  /**
+   * Flash the screen edge gold, once per crystal. The class is cleared and re-added in the same frame
+   * so two crystals found in quick succession each get their own flash.
+   */
+  flashCrystal() {
+    if (!this.flash) return;
+    this.flash.classList.remove('is-gold');
+    void this.flash.offsetWidth;
+    this.flash.classList.add('is-gold');
   }
 
   /** The display name of a block id, for callers filling state.targetName. */

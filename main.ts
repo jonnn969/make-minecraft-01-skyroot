@@ -6,6 +6,11 @@
 // this file to /output and writes /output/dossier.json, the summary the judge reads, with the
 // vendored make.fun library.
 //
+// Three touches carry the polish: wide per-face shading (bright top, dimmer sides, near-dark underside)
+// with a height fog that fades the floating islands into the sky; a gravity compass whose arrow turns
+// over and whose label moves between NORMAL SKY and FLIPPED SKY at the boundary; and, for each crystal,
+// a gold wash across the screen edge, a short message and a brighter portal halo that wakes the arch.
+//
 // Serve it locally with `node serve.ts`, then open http://localhost:8080.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
