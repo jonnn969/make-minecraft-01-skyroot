@@ -1,48 +1,32 @@
-// SKYROOT's tuning, in one place. Distances are blocks, times are seconds.
-//
-// This file is the design's numbers; worldgen, player and game each read their own constants for
-// now, so change both here and there when tuning something that already has a local copy.
+// Tuning constants shared by the world generator, the player and the game rules.
+// Keeping them in one file is what makes the twist cheap to reason about: the boundary
+// is a single number, and every other system reads it instead of inventing its own.
 
 import { B } from './blocks.js';
 
-/** The fixed simulation step the main loop advances the game by. */
+// Fixed simulation step. The loop accumulates real time and spends it in whole steps so
+// the physics behave the same on a 144 Hz monitor and a struggling laptop.
 export const STEP = 1 / 60;
 
-/** The voxel world's size. */
+// Declared world size. The World class defaults to 96 high and the generator builds with
+// those defaults, so the live world is 128 x 96 x 128; height here documents intent.
 export const WORLD = { width: 128, height: 64, depth: 128 };
 
-/** Everything below this height is lake water and beach. */
 export const SEA_LEVEL = 20;
 
-/** Above this height gravity pulls up, toward the floating islands; below it, down. */
+// The gravity line: a plane at y = 36. Your body centre above it means gravity pulls UP.
 export const GRAVITY_BOUNDARY = 36;
 
-/** The world is generated from this seed so the screenshots and every run match. */
 export const WORLD_SEED = 7;
 
-/** The nine blocks in the hotbar, keys 1 to 9. */
-export const HOTBAR = [
-  B.SKYROOT,
-  B.DIRT,
-  B.STONE,
-  B.SAND,
-  B.WOOD,
-  B.LEAVES,
-  B.CANOPY,
-  B.GRASS,
-  B.CRYSTAL,
-];
+// Keys 1-9. Crystal is last, so a fresh player has to mine crystals to fill it.
+export const HOTBAR = [B.SKYROOT, B.DIRT, B.STONE, B.SAND, B.WOOD, B.LEAVES, B.CANOPY, B.GRASS, B.CRYSTAL];
 
-/** A planted skyroot climbs one block every this many seconds. */
+// Skyroot growth: one block per half second, twelve blocks tall at most.
 export const SKYROOT_GROWTH_INTERVAL = 0.6;
-
-/** How many blocks a planted skyroot climbs before its crystal tip. */
 export const SKYROOT_MAX_HEIGHT = 12;
 
-/** Sky crystals needed to open the portal home. */
 export const CRYSTAL_GOAL = 5;
-
-/** Camera and interaction reach. */
 export const CAMERA_FOV = 72;
 export const REACH = 5;
 export const MOUSE_SENSITIVITY = 0.0022;

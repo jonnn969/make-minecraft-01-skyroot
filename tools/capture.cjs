@@ -1,36 +1,53 @@
-// Local test helper: open a SKYROOT page in headless Chromium, report console errors, take a shot.
-// Not part of the game (nothing under game/ references it).
+// SKYROOT screenshot tool (development only; nothing under game/ references it).
+// Loads the staged ?shot= scenes from shots.json in headless Chromium, waits for
+// window.__shotReady, prints any page errors, and writes the JPEGs.
+//
+//   node tools/capture.cjs [baseUrl] [outDir]
+//
+// Defaults: http://localhost:8080 and ./screenshots.
+const { readFileSync, mkdirSync } = require('node:fs');
+const { join } = require('node:path');
 const { chromium } = require('/home/hatch/workspace/makefun/node_modules/playwright');
 
+const baseUrl = process.argv[2] || 'http://localhost:8080';
+const outDir = process.argv[3] || 'screenshots';
+const shots = JSON.parse(readFileSync(join(__dirname, '..', 'shots.json'), 'utf8'));
+
 (async () => {
-  const url = process.argv[2];
-  const out = process.argv[3];
-  const shotMode = url.includes('shot=');
+  mkdirSync(outDir, { recursive: true });
   const browser = await chromium.launch({
     args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--no-sandbox'],
   });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
-  const logs = [];
-  page.on('console', (m) => logs.push(`${m.type()}: ${m.text()}`));
-  page.on('pageerror', (e) => logs.push(`PAGEERROR: ${e.message}\n${e.stack ?? ''}`));
-  page.on('requestfailed', (r) => logs.push(`REQFAIL: ${r.url()} ${r.failure()?.errorText}`));
-  await page.goto(url, { waitUntil: 'load' });
-  if (shotMode) {
-    await page.waitForFunction(() => window.__shotReady === true, null, { timeout: 30000 }).catch(() => logs.push('TIMEOUT waiting for __shotReady'));
+  let failed = 0;
+  for (const shot of shots) {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(`PAGEERROR: ${e.message}`));
+    page.on('console', (m) => {
+      if (m.type() === 'error') errors.push(`console: ${m.text()}`);
+    });
+    page.on('requestfailed', (r) => errors.push(`requestfailed: ${r.url()}`));
+    const url = baseUrl + '/' + shot.query;
+    try {
+      await page.goto(url, { waitUntil: 'load', timeout: 45000 });
+      await page.waitForFunction(() => window.__shotReady === true, null, { timeout: 45000 });
+      await page.waitForTimeout(400);
+      const info = await page.evaluate(() => ({
+        mode: window.__game?.mode,
+        verts: window.__game?.renderer?.mesh?.vertexCount ?? 0,
+        shotError: window.__shotError ?? null,
+      }));
+      const path = join(outDir, shot.name);
+      await page.screenshot({ path, type: 'jpeg', quality: 84 });
+      console.log(`${shot.name}  mode=${info.mode} verts=${info.verts} shotError=${info.shotError ? 'YES' : 'no'}`);
+      if (info.shotError) failed++;
+    } catch (error) {
+      failed++;
+      console.log(`${shot.name}  FAILED: ${error.message}`);
+    }
+    for (const line of errors) console.log(`  ${line}`);
+    await page.close();
   }
-  await page.waitForTimeout(shotMode ? 500 : 3500);
-  await page.screenshot({ path: out, type: 'jpeg', quality: 88 });
-  const info = await page.evaluate(() => ({
-    ready: window.__shotReady,
-    shotError: window.__shotError ?? null,
-    hasGame: Boolean(window.__game),
-    mode: window.__game?.mode,
-    webgl: Boolean(window.__game?.renderer?.gl),
-    mesh: Boolean(window.__game?.renderer?.mesh),
-    verts: window.__game?.renderer?.mesh?.vertexCount ?? 0,
-    crystals: window.__game?.crystals,
-    fps: window.__game?.time,
-  }));
-  console.log(JSON.stringify({ url, info, logs }, null, 2));
   await browser.close();
+  process.exit(failed ? 1 : 0);
 })();

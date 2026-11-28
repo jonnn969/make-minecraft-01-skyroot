@@ -1,198 +1,164 @@
-// The screen furniture of SKYROOT. It owns no game rules: every frame the game hands it a plain
-// state object and the HUD writes only the parts that changed into the page.
-//
-// Expected markup (see index.html): #hud-root with #hud-flash, #hud-crosshair, #hud-target,
-// #hud-crystal-count, #hud-crystal-pips, #hud-gravity (with -arrow, -label and -sub), #hud-hotbar,
-// #hud-toast, #hud-portal, #hud-win (with -stats) and #hud-help. Slots are created here.
-//
-// Two moments get a little theatre rather than a plain text swap: crossing the gravity line flips the
-// compass arrow over and bumps the panel, and taking a crystal flashes the screen edge gold and pops
-// one more gem lit in the counter.
-//
-// state = {
-//   mode: 'title' | 'play' | 'won',
-//   crystals, crystalTotal,
-//   gravity: 'NORMAL' | 'FLIPPED',
-//   hotbar: [{ id, name, color: [r,g,b], count }],
-//   slot, message, targetName, portalOpen, help,
-//   winStats: string,
-// }
+// The DOM HUD: crystals, gravity state, hotbar, toasts, the portal banner and the title
+// and win overlays. update() receives one plain state object each frame and only rewrites
+// the parts that changed, so the page is not re-laid-out 60 times a second.
 
-import { BLOCKS } from './blocks.js';
+import { blockName, BLOCKS } from './blocks.js';
 
-const SLOT_COUNT = 9;
+const hex = (rgb) => `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
 
 export class Hud {
-  constructor(doc = document) {
-    this.doc = doc;
-    const byId = (id) => doc.getElementById(id);
-    this.root = byId('hud-root');
-    this.crosshair = byId('hud-crosshair');
-    this.target = byId('hud-target');
-    this.crystalCount = byId('hud-crystal-count');
-    this.crystalPips = byId('hud-crystal-pips');
-    this.flash = byId('hud-flash');
-    this.gravity = byId('hud-gravity');
-    this.gravityArrow = byId('hud-gravity-arrow');
-    this.gravityLabel = byId('hud-gravity-label');
-    this.gravitySub = byId('hud-gravity-sub');
-    this.hotbar = byId('hud-hotbar');
-    this.toast = byId('hud-toast');
-    this.portal = byId('hud-portal');
-    this.win = byId('hud-win');
-    this.winStats = byId('hud-win-stats');
-    this.help = byId('hud-help');
+  constructor(document) {
+    this.doc = document;
+    this.root = document.getElementById('hud-root');
+    this.flashEl = document.getElementById('hud-flash');
+    this.crosshair = document.getElementById('hud-crosshair');
+    this.targetEl = document.getElementById('hud-target');
+    this.countEl = document.getElementById('hud-crystal-count');
+    this.pipsEl = document.getElementById('hud-crystal-pips');
+    this.gravityEl = document.getElementById('hud-gravity');
+    this.gravityArrow = document.getElementById('hud-gravity-arrow');
+    this.gravityLabel = document.getElementById('hud-gravity-label');
+    this.gravitySub = document.getElementById('hud-gravity-sub');
+    this.hotbarEl = document.getElementById('hud-hotbar');
+    this.toastEl = document.getElementById('hud-toast');
+    this.portalEl = document.getElementById('hud-portal');
+    this.winEl = document.getElementById('hud-win');
+    this.winStats = document.getElementById('hud-win-stats');
+    this.helpEl = document.getElementById('hud-help');
 
     this.slots = [];
-    this.counts = [];
     this.pips = [];
-    this.last = {
-      crystals: -1,
-      gravity: '',
-      slot: -1,
-      message: null,
-      target: null,
-      portal: null,
-      mode: '',
-      help: null,
-      hotbar: '',
-    };
-    this.buildSlots();
-    this.buildPips();
+    this.flashTimer = 0;
+    this.last = {};
+
+    this.buildHotbar(9);
+    this.buildPips(5);
   }
 
-  /** Create the nine hotbar slots once; update() only rewrites their contents. */
-  buildSlots() {
-    if (!this.hotbar) return;
-    this.hotbar.textContent = '';
-    for (let i = 0; i < SLOT_COUNT; i += 1) {
+  buildHotbar(count) {
+    if (!this.hotbarEl) return;
+    this.hotbarEl.innerHTML = '';
+    for (let i = 0; i < count; i++) {
       const slot = this.doc.createElement('div');
-      slot.className = 'hud-slot';
+      slot.className = 'slot';
+
       const key = this.doc.createElement('span');
-      key.className = 'hud-slot-key';
+      key.className = 'slot-key';
       key.textContent = String(i + 1);
+
       const swatch = this.doc.createElement('span');
-      swatch.className = 'hud-slot-swatch';
+      swatch.className = 'slot-swatch';
+
       const name = this.doc.createElement('span');
-      name.className = 'hud-slot-name';
-      const count = this.doc.createElement('span');
-      count.className = 'hud-slot-count';
-      slot.append(key, swatch, name, count);
-      this.hotbar.appendChild(slot);
-      this.slots.push({ slot, swatch, name, count });
-      this.counts.push(-1);
+      name.className = 'slot-name';
+
+      const countEl = this.doc.createElement('span');
+      countEl.className = 'slot-count';
+
+      slot.append(key, swatch, name, countEl);
+      this.hotbarEl.appendChild(slot);
+      this.slots.push({ slot, swatch, name, count: countEl });
     }
   }
 
-  /** Create the five crystal pips once. */
-  buildPips() {
-    if (!this.crystalPips) return;
-    this.crystalPips.textContent = '';
-    for (let i = 0; i < 5; i += 1) {
+  buildPips(count) {
+    if (!this.pipsEl) return;
+    this.pipsEl.innerHTML = '';
+    for (let i = 0; i < count; i++) {
       const pip = this.doc.createElement('span');
-      pip.className = 'hud-pip';
-      this.crystalPips.appendChild(pip);
+      pip.className = 'pip';
+      this.pipsEl.appendChild(pip);
       this.pips.push(pip);
     }
   }
 
-  /** Refresh every HUD element from the game's state. */
   update(state) {
-    if (!state) return;
-    const last = this.last;
-
+    const mode = state.mode ?? 'title';
     if (this.root) {
-      this.root.classList.toggle('is-title', state.mode === 'title');
-      this.root.classList.toggle('is-won', state.mode === 'won');
+      this.root.classList.toggle('is-title', mode === 'title');
+      this.root.classList.toggle('is-won', mode === 'won');
     }
 
-    if (this.crystalCount && state.crystals !== last.crystals) {
-      this.crystalCount.textContent = `${state.crystals ?? 0} / ${state.crystalTotal ?? 5}`;
-      for (let i = 0; i < this.pips.length; i += 1) {
-        this.pips[i].classList.toggle('is-filled', i < (state.crystals ?? 0));
+    const total = state.crystalTotal ?? 5;
+    const crystals = state.crystals ?? 0;
+    if (this.countEl) this.countEl.textContent = `${crystals} / ${total}`;
+    for (let i = 0; i < this.pips.length; i++) {
+      this.pips[i].classList.toggle('is-filled', i < crystals);
+    }
+
+    const flipped = state.gravity === 'FLIPPED';
+    if (this.gravityEl) this.gravityEl.classList.toggle('is-flipped', flipped);
+    if (this.gravityLabel) this.gravityLabel.textContent = flipped ? 'FLIPPED SKY' : 'NORMAL SKY';
+    if (this.gravitySub) this.gravitySub.textContent = flipped ? 'gravity pulls you up' : 'gravity pulls down';
+    if (this.gravityArrow) this.gravityArrow.textContent = '↓';
+    if (this.last.gravity !== undefined && this.last.gravity !== state.gravity && this.gravityEl) {
+      this.gravityEl.classList.remove('is-flipping');
+      void this.gravityEl.offsetWidth;
+      this.gravityEl.classList.add('is-flipping');
+      clearTimeout(this.flashTimer);
+      this.flashTimer = setTimeout(() => this.gravityEl.classList.remove('is-flipping'), 700);
+    }
+    this.last.gravity = state.gravity;
+
+    const hotbar = state.hotbar ?? [];
+    const signature = `${state.slot ?? -1}|${hotbar.map((h) => `${h.id}:${h.count}`).join(',')}`;
+    if (signature !== this.last.hotbar) {
+      this.last.hotbar = signature;
+      for (let i = 0; i < this.slots.length; i++) {
+        const entry = hotbar[i];
+        const parts = this.slots[i];
+        if (!entry) continue;
+        const block = BLOCKS[entry.id] ?? BLOCKS[0];
+        parts.swatch.style.background = hex(entry.color ?? block.color);
+        parts.swatch.style.boxShadow = block.emissive > 0.5 ? `0 0 10px ${hex(block.color)}` : 'none';
+        parts.name.textContent = entry.name ?? blockName(entry.id);
+        parts.count.textContent = entry.count > 0 ? String(entry.count) : '—';
+        parts.slot.classList.toggle('is-selected', i === state.slot);
+        parts.slot.classList.toggle('is-empty', !(entry.count > 0));
       }
-      last.crystals = state.crystals;
     }
 
-    if (this.gravity && state.gravity !== last.gravity) {
-      const flipped = state.gravity === 'FLIPPED';
-      this.gravity.classList.toggle('is-flipped', flipped);
-      // The arrow is drawn pointing down and rotated by CSS when the sky turns over; the short bump
-      // on the panel makes the crossing unmistakable, but the first label set is not a crossing.
-      if (last.gravity === 'NORMAL' || last.gravity === 'FLIPPED') {
-        this.gravity.classList.remove('is-flipping');
-        void this.gravity.offsetWidth;
-        this.gravity.classList.add('is-flipping');
-      }
-      if (this.gravityLabel) this.gravityLabel.textContent = flipped ? 'FLIPPED SKY' : 'NORMAL SKY';
-      if (this.gravitySub) this.gravitySub.textContent = flipped ? 'gravity pulls you up' : 'gravity pulls down';
-      last.gravity = state.gravity;
-    }
-
-    if (this.hotbar && state.hotbar) {
-      const signature = `${state.slot}|${state.hotbar.map((item) => `${item.id}:${item.count}`).join(',')}`;
-      if (signature !== last.hotbar) {
-        state.hotbar.forEach((item, i) => {
-          const slot = this.slots[i];
-          if (!slot) return;
-          slot.slot.classList.toggle('is-selected', i === state.slot);
-          slot.swatch.style.background = item.color ? `rgb(${item.color[0]}, ${item.color[1]}, ${item.color[2]})` : '#333';
-          slot.name.textContent = item.name ?? '';
-          slot.count.textContent = item.count > 0 ? String(item.count) : '—';
-          slot.slot.classList.toggle('is-empty', !(item.count > 0));
-        });
-        last.hotbar = signature;
-        last.slot = state.slot;
+    if (this.toastEl) {
+      if (state.message) {
+        this.toastEl.textContent = state.message;
+        this.toastEl.classList.add('is-visible');
+      } else {
+        this.toastEl.classList.remove('is-visible');
       }
     }
 
-    if (this.toast && state.message !== last.message) {
-      this.toast.textContent = state.message ?? '';
-      this.toast.classList.toggle('is-visible', Boolean(state.message));
-      last.message = state.message;
+    if (this.targetEl) {
+      if (state.targetName) {
+        this.targetEl.textContent = state.targetName;
+        this.targetEl.classList.add('is-visible');
+      } else {
+        this.targetEl.classList.remove('is-visible');
+      }
     }
 
-    if (this.target && (state.targetName ?? '') !== last.target) {
-      this.target.textContent = state.targetName ?? '';
-      this.target.classList.toggle('is-visible', Boolean(state.targetName));
-      last.target = state.targetName ?? '';
+    if (this.portalEl) {
+      this.portalEl.classList.toggle('is-visible', Boolean(state.portalOpen) && mode === 'play');
     }
 
-    if (this.portal && Boolean(state.portalOpen) !== last.portal) {
-      this.portal.classList.toggle('is-visible', Boolean(state.portalOpen) && state.mode === 'play');
-      last.portal = Boolean(state.portalOpen);
+    if (this.winEl) {
+      this.winEl.classList.toggle('is-visible', mode === 'won');
+      if (this.winStats && state.winStats) this.winStats.textContent = state.winStats;
     }
 
-    const won = state.mode === 'won';
-    if (this.win && won !== (last.mode === 'won')) {
-      this.win.classList.toggle('is-visible', won);
-      if (won && this.winStats) this.winStats.textContent = state.winStats ?? '';
-      last.mode = state.mode;
-    } else if (state.mode !== last.mode) {
-      last.mode = state.mode;
-    }
+    if (this.helpEl) this.helpEl.classList.toggle('is-visible', Boolean(state.help));
 
-    if (this.help && Boolean(state.help) !== last.help) {
-      this.help.classList.toggle('is-visible', Boolean(state.help));
-      last.help = Boolean(state.help);
-    }
-
-    if (this.crosshair) this.crosshair.classList.toggle('is-hidden', state.mode !== 'play');
+    if (this.crosshair) this.crosshair.classList.toggle('is-hidden', mode !== 'play');
   }
 
-  /**
-   * Flash the screen edge gold, once per crystal. The class is cleared and re-added in the same frame
-   * so two crystals found in quick succession each get their own flash.
-   */
   flashCrystal() {
-    if (!this.flash) return;
-    this.flash.classList.remove('is-gold');
-    void this.flash.offsetWidth;
-    this.flash.classList.add('is-gold');
+    const el = this.flashEl;
+    if (!el) return;
+    el.classList.remove('is-flashing');
+    void el.offsetWidth;
+    el.classList.add('is-flashing');
   }
 
-  /** The display name of a block id, for callers filling state.targetName. */
   static nameOf(id) {
-    return BLOCKS[id]?.name ?? '';
+    return blockName(id);
   }
 }

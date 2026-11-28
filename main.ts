@@ -1,19 +1,18 @@
-// SKYROOT's hand-in program (Node 22, standard library only). The game is this directory's game/
-// folder: a WebGL2 voxel sandbox of floating islands, gravity that turns over above the boundary,
-// upward waterfalls, growing skyroot towers and five sky crystals that open the portal home. It is
-// plain static files a desktop browser loads offline (game/index.html and its ES modules, no library
-// and no network request), and this program hands it in: it copies game/ and screenshots/ from beside
-// this file to /output and writes /output/dossier.json, the summary the judge reads, with the
-// vendored make.fun library.
+// SKYROOT — hand-in entrypoint (Node 22, standard library only).
 //
-// Three touches carry the polish: wide per-face shading (bright top, dimmer sides, near-dark underside)
-// with a height fog that fades the floating islands into the sky; a gravity compass whose arrow turns
-// over and whose label moves between NORMAL SKY and FLIPPED SKY at the boundary; and, for each crystal,
-// a gold wash across the screen edge, a short message and a brighter portal halo that wakes the arch.
+// SKYROOT is a WebGL2 voxel sandbox built around a single twist: the world has a gravity
+// line at y = 36, and above it gravity pulls UP. Step over the line and you fall upward onto
+// floating islands. Skyroot blocks grow into towers you can climb, the waterfalls climb out
+// of the lake, and five sky crystals open a portal home. The game itself is plain static
+// files under game/ — no libraries, no network requests, playable offline.
 //
-// Serve it locally with `node serve.ts`, then open http://localhost:8080.
-// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// Three polish touches are worth naming: per-face shading plus height fog, so the voxel
+// world has depth at a glance; a gravity compass that turns violet and rotates when the sky
+// takes over; and a gold screen flash plus a brighter portal glow for every crystal found.
+//
+// Run it locally with `node serve.ts`, then open http://localhost:8080 in a desktop
+// browser. Set MAKEFUN_OUTPUT_DIR to copy the game, screenshots and dossier somewhere
+// other than /output.
 
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -25,20 +24,17 @@ const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 mkdirSync(out, { recursive: true });
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
-mkdirSync(join(out, 'screenshots'), { recursive: true });
-if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
 
-// The scorer's own caps (reference/gate.json): only text_max_bytes shapes the bytes; the others refuse an entry the
-// scorer would refuse (more than 4 screenshots or one over 256 KiB; more than 993 files in game/ or 48 MiB of game
-// files, in all, or a path under game/ over 1000 bytes: game/ counts beside /output's own 1000-entry cap, its
-// screenshots/ and dossier.json). SKYROOT stays far inside all of them: 16 source files and four JPEGs.
-writeFileSync(
-  join(out, 'dossier.json'),
-  buildDossier(out, {
-    text_max_bytes: 163840,
-    screenshots: { max: 4, max_bytes: 262144 },
-    game_max_files: 993,
-    game_max_bytes: 50331648,
-    game_path_max_bytes: 1000,
-  }),
-);
+mkdirSync(join(out, 'screenshots'), { recursive: true });
+const shots = join(here, 'screenshots');
+if (existsSync(shots)) cpSync(shots, join(out, 'screenshots'), { recursive: true });
+
+const dossier = buildDossier(out, {
+  text_max_bytes: 163840,
+  screenshots: { max: 4, max_bytes: 262144 },
+  game_max_files: 993,
+  game_max_bytes: 50331648,
+  game_path_max_bytes: 1000,
+});
+writeFileSync(join(out, 'dossier.json'), dossier);
+console.log(`dossier written to ${join(out, 'dossier.json')}`);

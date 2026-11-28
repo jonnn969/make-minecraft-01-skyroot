@@ -1,17 +1,12 @@
-// The player's body: a 0.6 x 1.8 x 0.6 box that walks, runs, jumps, swims and — above the
-// boundary worldgen calls GRAVITY_LINE — falls upward toward the floating islands.
-//
-// The gravity zone is decided every step from the body's centre: below the line gravity pulls down,
-// above it gravity pulls up, and the jump pushes the other way. Collision is resolved one axis at a
-// time against the World's solid cells, in small substeps so a fast fall cannot tunnel through a
-// thin island. Skyroot and its canopy can be climbed: holding jump beside one lifts the body, which
-// is how a player gets from the mainland up to the inverted zone.
+// The player's body: a 0.6 x 1.8 x 0.6 box that walks, runs, jumps, swims and climbs.
+// It has one unusual rule: its zone depends on whether its centre is above the gravity
+// line, and in the sky zone gravity pulls upward instead of down.
 
 import { B } from './blocks.js';
-import { GRAVITY_LINE as BOUNDARY } from './worldgen.js';
+import { GRAVITY_BOUNDARY } from './config.js';
 
-export const PLAYER_RADIUS = 0.3;
-export const PLAYER_HEIGHT = 1.8;
+export const RADIUS = 0.3;
+export const HEIGHT = 1.8;
 export const WALK_SPEED = 5.2;
 export const RUN_SPEED = 8.6;
 export const JUMP_SPEED = 8.8;
@@ -19,20 +14,39 @@ export const GRAVITY = 26;
 export const CLIMB_SPEED = 4.4;
 export const TERMINAL_SPEED = 30;
 
+const EPS = 1e-6;
+
 export class Player {
-  constructor(world, spawn = { x: 0, y: 40, z: 0 }) {
+  constructor(world, spawn) {
     this.world = world;
-    this.x = spawn.x;
-    this.y = spawn.y;
-    this.z = spawn.z;
+    this.x = 0;
+    this.y = 0;
+    this.z = 0;
     this.vx = 0;
     this.vy = 0;
     this.vz = 0;
     this.grounded = false;
-    this.inverted = false;
     this.inWater = false;
     this.climbing = false;
-    this.zone = 'normal';
+    this.inverted = false;
+    this.reset(spawn);
+  }
+
+  // Gravity pulls up once the body centre crosses the line.
+  get invertedNow() {
+    return this.y + HEIGHT / 2 > GRAVITY_BOUNDARY;
+  }
+
+  eyeHeight() {
+    return this.inverted ? 0.38 : 1.62;
+  }
+
+  centerY() {
+    return this.y + HEIGHT / 2;
+  }
+
+  standing() {
+    return this.grounded;
   }
 
   reset(spawn) {
@@ -43,55 +57,41 @@ export class Player {
     this.vy = 0;
     this.vz = 0;
     this.grounded = false;
-    this.inWater = false;
-    this.climbing = false;
+    this.inverted = this.invertedNow;
+    return this;
   }
 
-  centerY() {
-    return this.y + PLAYER_HEIGHT / 2;
-  }
-
-  /** True when the body is on (or above) the line where gravity turns over. */
-  isInverted() {
-    return this.centerY() > BOUNDARY;
-  }
-
-  /** Camera height above the feet: the head is at the top normally, at the bottom when upside down. */
-  eyeHeight() {
-    return this.inverted ? 0.38 : 1.62;
-  }
-
-  /** True if the box at this position overlaps any solid cell. */
+  // True when the body box at (x, y, z) overlaps any solid cell.
   collides(x, y, z) {
-    const minX = Math.floor(x - PLAYER_RADIUS + 1e-6);
-    const maxX = Math.floor(x + PLAYER_RADIUS - 1e-6);
-    const minY = Math.floor(y + 1e-6);
-    const maxY = Math.floor(y + PLAYER_HEIGHT - 1e-6);
-    const minZ = Math.floor(z - PLAYER_RADIUS + 1e-6);
-    const maxZ = Math.floor(z + PLAYER_RADIUS - 1e-6);
-    for (let cy = minY; cy <= maxY; cy += 1) {
-      for (let cz = minZ; cz <= maxZ; cz += 1) {
-        for (let cx = minX; cx <= maxX; cx += 1) {
-          if (this.world.isSolid(cx, cy, cz)) return true;
+    const world = this.world;
+    const minX = Math.floor(x - RADIUS + EPS);
+    const maxX = Math.floor(x + RADIUS - EPS);
+    const minY = Math.floor(y + EPS);
+    const maxY = Math.floor(y + HEIGHT - EPS);
+    const minZ = Math.floor(z - RADIUS + EPS);
+    const maxZ = Math.floor(z + RADIUS - EPS);
+    for (let cy = minY; cy <= maxY; cy++) {
+      for (let cz = minZ; cz <= maxZ; cz++) {
+        for (let cx = minX; cx <= maxX; cx++) {
+          if (world.isSolid(cx, cy, cz)) return true;
         }
       }
     }
     return false;
   }
 
-  /** True when any skyroot trunk or canopy touches the body (a little beyond the box). */
   nearSkyroot() {
-    const r = PLAYER_RADIUS + 0.3;
-    const minX = Math.floor(this.x - r);
-    const maxX = Math.floor(this.x + r);
-    const minY = Math.floor(this.y - 0.25);
-    const maxY = Math.floor(this.y + PLAYER_HEIGHT + 0.25);
-    const minZ = Math.floor(this.z - r);
-    const maxZ = Math.floor(this.z + r);
-    for (let cy = minY; cy <= maxY; cy += 1) {
-      for (let cz = minZ; cz <= maxZ; cz += 1) {
-        for (let cx = minX; cx <= maxX; cx += 1) {
-          const id = this.world.get(cx, cy, cz);
+    const world = this.world;
+    const minX = Math.floor(this.x - RADIUS - 0.3);
+    const maxX = Math.floor(this.x + RADIUS + 0.3);
+    const minY = Math.floor(this.y - 0.3);
+    const maxY = Math.floor(this.y + HEIGHT + 0.3);
+    const minZ = Math.floor(this.z - RADIUS - 0.3);
+    const maxZ = Math.floor(this.z + RADIUS + 0.3);
+    for (let y = minY; y <= maxY; y++) {
+      for (let z = minZ; z <= maxZ; z++) {
+        for (let x = minX; x <= maxX; x++) {
+          const id = world.get(x, y, z);
           if (id === B.SKYROOT || id === B.CANOPY) return true;
         }
       }
@@ -99,96 +99,109 @@ export class Player {
     return false;
   }
 
-  /** Move along one horizontal axis, stopping at the first solid cell. */
+  // Axis moves are cut into small steps so a fast fall can never tunnel a block.
   moveHorizontal(axis, delta) {
     if (delta === 0) return;
     const steps = Math.max(1, Math.ceil(Math.abs(delta) / 0.2));
     const step = delta / steps;
-    for (let i = 0; i < steps; i += 1) {
-      const nx = this.x + (axis === 'x' ? step : 0);
-      const nz = this.z + (axis === 'z' ? step : 0);
-      if (!this.collides(nx, this.y, nz)) {
-        this.x = nx;
-        this.z = nz;
+    for (let i = 0; i < steps; i++) {
+      if (axis === 'x') {
+        if (this.collides(this.x + step, this.y, this.z)) {
+          this.vx = 0;
+          return;
+        }
+        this.x += step;
       } else {
-        if (axis === 'x') this.vx = 0;
-        else this.vz = 0;
-        return;
+        if (this.collides(this.x, this.y, this.z + step)) {
+          this.vz = 0;
+          return;
+        }
+        this.z += step;
       }
     }
   }
 
-  /** Move vertically, landing on a ceiling when gravity pulls up and on a floor when it pulls down. */
+  // gravityDir is +1 when gravity pulls up (inverted) and -1 when it pulls down.
   moveVertical(delta, gravityDir) {
     if (delta === 0) return;
     const steps = Math.max(1, Math.ceil(Math.abs(delta) / 0.2));
     const step = delta / steps;
-    for (let i = 0; i < steps; i += 1) {
-      const ny = this.y + step;
-      if (!this.collides(this.x, ny, this.z)) {
-        this.y = ny;
-      } else {
-        if (Math.sign(this.vy) === gravityDir) this.grounded = true;
+    for (let i = 0; i < steps; i++) {
+      if (this.collides(this.x, this.y + step, this.z)) {
+        if (Math.sign(step) === Math.sign(gravityDir)) this.grounded = true;
         this.vy = 0;
         return;
       }
+      this.y += step;
     }
   }
 
-  /**
-   * Advance one fixed step. `controls` carries the already-yaw-rotated wish direction
-   * (`moveX`, `moveZ`), `jump` and `run`. Returns true when the gravity zone changed this step.
-   */
-  update(dt, controls = {}) {
+  update(dt, { moveX = 0, moveZ = 0, jump = false, run = false } = {}) {
     const wasInverted = this.inverted;
-    this.inverted = this.isInverted();
-    this.zone = this.inverted ? 'inverted' : 'normal';
-    const gravityDir = this.inverted ? 1 : -1;
+    const world = this.world;
 
-    // A little push out of a block that grew into the body, so the player is never trapped.
+    // Push out of a block that grew into the body: try up against gravity first.
     if (this.collides(this.x, this.y, this.z)) {
-      for (let lift = 0.2; lift <= 2; lift += 0.2) {
-        if (!this.collides(this.x, this.y + gravityDir * lift, this.z)) {
-          this.y += gravityDir * lift;
-          break;
+      const gravityDir = this.invertedNow ? 1 : -1;
+      let freed = false;
+      for (let k = 1; k <= 2 && !freed; k++) {
+        const y = this.y - gravityDir * k;
+        if (!this.collides(this.x, y, this.z)) {
+          this.y = y;
+          freed = true;
+        }
+      }
+      if (!freed) {
+        for (let k = 1; k <= 2 && !freed; k++) {
+          const y = this.y + gravityDir * k;
+          if (!this.collides(this.x, y, this.z)) {
+            this.y = y;
+            freed = true;
+          }
         }
       }
     }
 
-    // Horizontal wish direction, normalised so diagonals are not faster.
-    let wishX = controls.moveX ?? 0;
-    let wishZ = controls.moveZ ?? 0;
-    const wishLength = Math.hypot(wishX, wishZ);
-    if (wishLength > 1) {
-      wishX /= wishLength;
-      wishZ /= wishLength;
+    const gravityDir = this.inverted ? 1 : -1;
+
+    // Water at the feet or the waist.
+    const feet = world.get(Math.floor(this.x), Math.floor(this.y + 0.1), Math.floor(this.z));
+    const waist = world.get(Math.floor(this.x), Math.floor(this.y + 0.9), Math.floor(this.z));
+    this.inWater = feet === B.WATER || waist === B.WATER;
+
+    // Horizontal: blend toward the wish direction rather than snapping to it.
+    let wx = moveX;
+    let wz = moveZ;
+    const len = Math.hypot(wx, wz);
+    if (len > 1) {
+      wx /= len;
+      wz /= len;
     }
-    const speed = controls.run ? RUN_SPEED : WALK_SPEED;
-    const blend = Math.min(1, dt * (this.grounded ? 18 : 9));
-    this.vx += (wishX * speed - this.vx) * blend;
-    this.vz += (wishZ * speed - this.vz) * blend;
+    const speed = run ? RUN_SPEED : WALK_SPEED;
+    const rate = this.grounded ? 18 : 9;
+    const blend = Math.min(1, dt * rate);
+    this.vx += (wx * speed - this.vx) * blend;
+    this.vz += (wz * speed - this.vz) * blend;
 
-    const feet = Math.floor(this.y + 0.2);
-    const waist = Math.floor(this.y + PLAYER_HEIGHT * 0.5);
-    this.inWater =
-      this.world.get(Math.floor(this.x), feet, Math.floor(this.z)) === B.WATER ||
-      this.world.get(Math.floor(this.x), waist, Math.floor(this.z)) === B.WATER;
-
-    // Vertical: climb, swim or fall, with gravity pointing wherever the zone says.
     this.climbing = false;
-    if (controls.jump && this.nearSkyroot()) {
+    if (jump && this.nearSkyroot()) {
+      // A skyroot ladder: hold jump to ride it up, against gravity.
       this.climbing = true;
-      this.vy = CLIMB_SPEED;
-      this.grounded = false;
+      this.vy = -gravityDir * CLIMB_SPEED;
     } else if (this.inWater) {
       this.vy += gravityDir * 9 * dt;
       this.vy *= 0.9;
-      if (controls.jump) this.vy = -gravityDir * 3.6;
-      this.vy = Math.max(-4, Math.min(4, this.vy));
+      if (jump) this.vy = -gravityDir * 3.6;
+      if (this.vy > 4) this.vy = 4;
+      if (this.vy < -4) this.vy = -4;
     } else {
-      if (controls.jump && this.grounded) this.vy = -gravityDir * JUMP_SPEED;
+      if (jump && this.grounded) {
+        this.vy = -gravityDir * JUMP_SPEED;
+        this.grounded = false;
+      }
       this.vy += gravityDir * GRAVITY * dt;
-      this.vy = Math.max(-TERMINAL_SPEED, Math.min(TERMINAL_SPEED, this.vy));
+      if (this.vy > TERMINAL_SPEED) this.vy = TERMINAL_SPEED;
+      if (this.vy < -TERMINAL_SPEED) this.vy = -TERMINAL_SPEED;
     }
 
     this.grounded = false;
@@ -196,16 +209,12 @@ export class Player {
     this.moveHorizontal('z', this.vz * dt);
     this.moveVertical(this.vy * dt, gravityDir);
 
-    // Standing still on a surface also counts as grounded (the vertical move may be zero).
-    if (!this.grounded && Math.abs(this.vy) < 0.001) {
-      if (this.collides(this.x, this.y + gravityDir * 0.06, this.z)) this.grounded = true;
+    // Standing still on a surface still counts as grounded.
+    if (!this.grounded && this.collides(this.x, this.y + gravityDir * 0.02, this.z)) {
+      this.grounded = true;
     }
 
+    this.inverted = this.invertedNow;
     return this.inverted !== wasInverted;
-  }
-
-  /** Whether the feet are resting on a surface (a floor below, or a ceiling above when inverted). */
-  standing() {
-    return this.grounded;
   }
 }

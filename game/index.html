@@ -1,297 +1,161 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SKYROOT — a voxel sky where the roots grow up</title>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SKYROOT — a voxel sky with a twist</title>
 <style>
-  :root {
-    --ink: #eaf8ff;
-    --cyan: #8ff5ff;
-    --violet: #c8a8ff;
-    --panel: rgba(9, 16, 32, 0.62);
-    --line: rgba(143, 245, 255, 0.28);
-    --font: "Trebuchet MS", "Segoe UI", system-ui, -apple-system, sans-serif;
-  }
-
-  * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #0a1020; }
-  body { font-family: var(--font); color: var(--ink); user-select: none; -webkit-user-select: none; }
-
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; cursor: crosshair; }
-
-  /* ── HUD ─────────────────────────────────────────────────────────────── */
-  #hud-root { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
-  #hud-root * { pointer-events: none; }
-
-  #hud-crosshair {
-    position: absolute; left: 50%; top: 50%; width: 22px; height: 22px;
-    transform: translate(-50%, -50%); opacity: 0.9;
-  }
-  #hud-crosshair::before, #hud-crosshair::after {
-    content: ""; position: absolute; background: var(--cyan); box-shadow: 0 0 6px rgba(143, 245, 255, 0.9);
-  }
-  #hud-crosshair::before { left: 50%; top: 0; width: 2px; height: 100%; transform: translateX(-50%); }
-  #hud-crosshair::after { top: 50%; left: 0; height: 2px; width: 100%; transform: translateY(-50%); }
-  #hud-crosshair.is-hidden { display: none; }
-
-  #hud-target {
-    position: absolute; left: 50%; top: calc(50% + 22px); transform: translateX(-50%);
-    font-size: 12px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--cyan);
-    text-shadow: 0 1px 6px #000; opacity: 0; transition: opacity 0.15s;
-  }
-  #hud-target.is-visible { opacity: 1; }
-
-  #hud-crystal-panel {
-    position: absolute; top: 22px; left: 24px;
-    display: flex; align-items: center; gap: 14px;
-    padding: 12px 18px 12px 14px;
-    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
-    backdrop-filter: blur(6px); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
-  }
-  .hud-crystal-icon { width: 26px; height: 26px; display: grid; place-items: center; }
-  .hud-crystal-icon::before {
-    content: ""; width: 16px; height: 20px; transform: skewX(-12deg);
-    background: linear-gradient(160deg, #ffffff, var(--cyan) 45%, #2a7f9a);
-    clip-path: polygon(50% 0, 100% 35%, 78% 100%, 22% 100%, 0 35%);
-    filter: drop-shadow(0 0 8px rgba(143, 245, 255, 0.9));
-  }
-  #hud-crystal-count {
-    font-size: 30px; font-weight: 800; letter-spacing: 0.04em; line-height: 1;
-    color: #f2fdff; text-shadow: 0 0 18px rgba(143, 245, 255, 0.65), 0 1px 4px #000;
-  }
-  .hud-crystal-caption { font-size: 10px; letter-spacing: 0.24em; opacity: 0.72; margin-top: 4px; }
-  #hud-crystal-pips { display: flex; align-items: center; gap: 7px; margin-left: 8px; }
-  .hud-pip {
-    width: 15px; height: 23px; clip-path: polygon(50% 0, 100% 35%, 78% 100%, 22% 100%, 0 35%);
-    background: rgba(143, 245, 255, 0.14); border: 1px solid rgba(143, 245, 255, 0.35);
-    transition: background 0.2s, box-shadow 0.2s;
-  }
-  .hud-pip.is-filled {
-    background: linear-gradient(160deg, #ffffff, var(--cyan) 55%, #3aa5bd);
-    border-color: transparent;
-    box-shadow: 0 0 16px rgba(143, 245, 255, 0.95), 0 0 4px #ffffff;
-    animation: pip-pop 0.45s ease-out;
-  }
-  @keyframes pip-pop {
-    0% { transform: scale(0.6) rotate(-8deg); filter: brightness(2.2); }
-    55% { transform: scale(1.45) rotate(4deg); }
-    100% { transform: scale(1) rotate(0deg); filter: brightness(1); }
-  }
-
-  #hud-gravity {
-    position: absolute; top: 22px; right: 24px; display: flex; align-items: center; gap: 12px;
-    padding: 10px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
-    backdrop-filter: blur(6px); transition: border-color 0.25s, box-shadow 0.25s;
-  }
-  #hud-gravity-arrow {
-    width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%;
-    font-size: 24px; font-weight: 700; color: #9fe9ff; background: rgba(143, 245, 255, 0.1);
-    border: 1px solid rgba(143, 245, 255, 0.45);
-    transition: transform 0.4s cubic-bezier(0.3, 1.6, 0.5, 1), color 0.35s, box-shadow 0.35s;
-  }
-  #hud-gravity-label { font-size: 14px; font-weight: 800; letter-spacing: 0.18em; }
-  .hud-gravity-sub { font-size: 10px; letter-spacing: 0.12em; opacity: 0.66; margin-top: 3px; }
-  #hud-gravity.is-flipped { border-color: rgba(200, 168, 255, 0.75); box-shadow: 0 0 30px rgba(200, 168, 255, 0.3); }
-  #hud-gravity.is-flipped #hud-gravity-label { color: #e3d4ff; }
-  #hud-gravity.is-flipped #hud-gravity-arrow {
-    color: #e2ccff; border-color: rgba(200, 168, 255, 0.8); transform: rotate(180deg);
-    box-shadow: 0 0 18px rgba(200, 168, 255, 0.55);
-  }
-  #hud-gravity.is-flipping { animation: gravity-flip 0.55s ease-out; }
-  @keyframes gravity-flip {
-    0% { transform: scale(1); }
-    30% { transform: scale(1.08); }
-    100% { transform: scale(1); }
-  }
-
-  /* Gold wash around the screen edge when a sky crystal is taken. */
-  #hud-flash { position: absolute; inset: 0; opacity: 0; }
-  #hud-flash.is-gold { animation: crystal-flash 0.7s ease-out; }
-  @keyframes crystal-flash {
-    0% { opacity: 0; box-shadow: inset 0 0 0 0 rgba(255, 208, 108, 0); }
-    14% { opacity: 1; box-shadow: inset 0 0 170px 44px rgba(255, 206, 108, 0.85), inset 0 0 0 3px rgba(255, 226, 150, 0.8); }
-    100% { opacity: 0; box-shadow: inset 0 0 90px 8px rgba(255, 206, 108, 0); }
-  }
-
-  #hud-toast {
-    position: absolute; top: 104px; left: 50%; transform: translate(-50%, -6px);
-    padding: 9px 20px; border-radius: 999px; background: rgba(9, 16, 32, 0.72);
-    border: 1px solid var(--line); font-size: 14px; letter-spacing: 0.04em;
-    opacity: 0; transition: opacity 0.2s, transform 0.2s; white-space: nowrap;
-    text-shadow: 0 1px 8px #000;
-  }
-  #hud-toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
-
-  #hud-portal {
-    position: absolute; top: 22px; left: 50%; transform: translateX(-50%);
-    padding: 10px 18px; border-radius: 10px; font-size: 12px; letter-spacing: 0.2em;
-    color: #e8dcff; background: rgba(51, 22, 82, 0.7);
-    border: 1px solid rgba(200, 168, 255, 0.6); box-shadow: 0 0 30px rgba(150, 100, 255, 0.35);
-    opacity: 0; transition: opacity 0.25s;
-  }
-  #hud-portal.is-visible { opacity: 1; }
-
-  #hud-hotbar {
-    position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%);
-    display: flex; gap: 8px; padding: 9px 12px; border-radius: 15px;
-    background: rgba(8, 14, 28, 0.66); border: 1px solid rgba(143, 245, 255, 0.18);
-    backdrop-filter: blur(6px);
-  }
-  .hud-slot {
-    position: relative; width: 62px; height: 66px; border-radius: 9px;
-    background: rgba(255, 255, 255, 0.035); border: 1px solid rgba(255, 255, 255, 0.12);
-    display: grid; grid-template-rows: auto 1fr auto; justify-items: center; align-items: center;
-    padding: 4px 4px 5px; transition: border-color 0.12s, background 0.12s, transform 0.12s;
-  }
-  .hud-slot.is-selected {
-    border-color: var(--cyan); background: rgba(143, 245, 255, 0.1);
-    box-shadow: 0 0 14px rgba(143, 245, 255, 0.28); transform: translateY(-4px);
-  }
-  .hud-slot.is-empty { opacity: 0.4; }
-  .hud-slot-key { position: absolute; top: 3px; left: 6px; font-size: 9px; opacity: 0.55; }
-  .hud-slot-swatch { width: 24px; height: 24px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.25); margin-top: 10px; }
-  .hud-slot-name {
-    font-size: 7px; letter-spacing: 0.01em; text-transform: uppercase; opacity: 0.72;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 62px; margin-bottom: 2px;
-  }
-  .hud-slot-count { position: absolute; right: 5px; top: 3px; font-size: 10px; opacity: 0.85; }
-  .hud-slot-key { opacity: 0.4; }
-
-  #hud-hint {
-    position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%);
-    font-size: 9px; letter-spacing: 0.16em; opacity: 0.45; white-space: nowrap;
-  }
-
-  /* ── Title ───────────────────────────────────────────────────────────── */
-  #hud-title {
-    position: absolute; inset: 0; display: none; flex-direction: column;
-    align-items: center; justify-content: center; text-align: center;
-    background: radial-gradient(ellipse at 50% 42%, rgba(8, 14, 28, 0.04), rgba(5, 8, 18, 0.5) 82%);
-  }
-  #hud-root.is-title #hud-title { display: flex; }
-  #hud-root.is-title .hud-play { display: none; }
-  .hud-kicker { font-size: 11px; letter-spacing: 0.5em; color: var(--cyan); opacity: 0.85; margin-bottom: 14px; }
-  .hud-logo {
-    font-size: clamp(56px, 10vw, 118px); font-weight: 800; letter-spacing: 0.14em; line-height: 0.95;
-    background: linear-gradient(180deg, #ffffff 0%, #b8f6ff 45%, #5fb6d6 75%, #2b5f8a 100%);
-    -webkit-background-clip: text; background-clip: text; color: transparent;
-    filter: drop-shadow(0 6px 30px rgba(143, 245, 255, 0.35)); margin: 0;
-  }
-  .hud-tagline { font-size: 16px; letter-spacing: 0.09em; opacity: 0.86; margin: 14px 0 26px; max-width: 640px; }
-  .hud-controls {
-    display: grid; grid-template-columns: auto auto; gap: 7px 26px; text-align: left;
-    font-size: 12px; letter-spacing: 0.03em; padding: 18px 26px; border-radius: 14px;
-    background: rgba(8, 14, 28, 0.6); border: 1px solid var(--line);
-  }
-  .hud-controls b { color: var(--cyan); font-weight: 600; }
-  .hud-play-cta {
-    margin-top: 28px; font-size: 13px; letter-spacing: 0.32em; color: #cfeeff;
-    animation: pulse 2.4s ease-in-out infinite;
-  }
-  @keyframes pulse { 50% { opacity: 0.45; } }
-
-  /* ── Win and help overlays ───────────────────────────────────────────── */
-  #hud-win {
-    position: absolute; inset: 0; display: none; flex-direction: column; align-items: center;
-    justify-content: center; text-align: center; background: rgba(4, 8, 18, 0.62);
-    backdrop-filter: blur(3px);
-  }
-  #hud-win.is-visible { display: flex; }
-  #hud-win h1 {
-    font-size: clamp(40px, 6vw, 76px); margin: 0 0 6px; letter-spacing: 0.16em;
-    background: linear-gradient(180deg, #ffffff, var(--cyan)); -webkit-background-clip: text;
-    background-clip: text; color: transparent; filter: drop-shadow(0 0 24px rgba(143, 245, 255, 0.5));
-  }
-  #hud-win p { font-size: 15px; letter-spacing: 0.08em; opacity: 0.85; margin: 6px 0; }
-  #hud-win-stats { font-size: 12px; letter-spacing: 0.16em; opacity: 0.6; margin-top: 18px; }
-  #hud-win .hud-restart { margin-top: 26px; font-size: 12px; letter-spacing: 0.3em; color: var(--cyan); }
-
-  #hud-help {
-    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
-    display: none; flex-direction: column; gap: 8px; min-width: 340px;
-    padding: 22px 26px; border-radius: 14px; background: rgba(8, 14, 28, 0.92);
-    border: 1px solid var(--line); box-shadow: 0 20px 70px rgba(0, 0, 0, 0.55); text-align: left;
-  }
-  #hud-help.is-visible { display: flex; }
-  #hud-help h2 { margin: 0 0 6px; font-size: 14px; letter-spacing: 0.24em; color: var(--cyan); }
-  #hud-help .hud-help-row { display: flex; justify-content: space-between; gap: 30px; font-size: 12px; opacity: 0.85; }
-  #hud-help .hud-help-row b { color: var(--cyan); font-weight: 600; }
-  #hud-help .hud-help-note { margin-top: 10px; font-size: 11px; line-height: 1.5; opacity: 0.62; }
-
-  @media (max-width: 760px) {
-    #hud-crystal-panel, #hud-gravity { top: 10px; }
-    .hud-slot { width: 44px; height: 54px; }
-    .hud-slot-name { display: none; }
-    #hud-hint { display: none; }
-  }
+  :root { --ink:#eaf8ff; --cyan:#8ff5ff; --violet:#c8a8ff; --panel:rgba(9,16,32,.62); }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; overflow:hidden; background:#050a14; color:var(--ink);
+    font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; }
+  #game { display:block; width:100vw; height:100vh; cursor:crosshair; }
+  #hud-root { position:fixed; inset:0; pointer-events:none; user-select:none; }
+  .panel { background:var(--panel); border:1px solid rgba(143,245,255,.28); border-radius:14px;
+    backdrop-filter:blur(10px); box-shadow:0 10px 32px rgba(2,8,20,.55); }
+  #hud-flash { position:absolute; inset:0; opacity:0; }
+  #hud-flash.is-flashing { animation:crystal-flash .7s ease-out; }
+  @keyframes crystal-flash { 0% { opacity:1; box-shadow:inset 0 0 120px rgba(255,214,120,.85); } 100% { opacity:0; box-shadow:inset 0 0 0 rgba(255,214,120,0); } }
+  #hud-crosshair { position:absolute; left:50%; top:50%; width:22px; height:22px; margin:-11px 0 0 -11px;
+    background:
+      linear-gradient(var(--cyan),var(--cyan)) center/2px 22px no-repeat,
+      linear-gradient(var(--cyan),var(--cyan)) center/22px 2px no-repeat;
+    filter:drop-shadow(0 0 5px rgba(143,245,255,.9)); opacity:.85; }
+  #hud-crosshair.is-hidden { display:none; }
+  #hud-target { position:absolute; left:50%; top:calc(50% + 22px); transform:translateX(-50%);
+    font-size:11px; letter-spacing:.18em; text-transform:uppercase; color:var(--cyan); opacity:0; transition:opacity .12s; }
+  #hud-target.is-visible { opacity:.9; }
+  #hud-crystal-panel { position:absolute; top:18px; left:18px; display:flex; gap:12px; padding:12px 16px; }
+  .crystal-icon { width:26px; height:34px; background:linear-gradient(160deg,#d9ffff,#3fd7ea);
+    clip-path:polygon(50% 0,100% 30%,78% 100%,22% 100%,0 30%); box-shadow:0 0 18px rgba(122,246,255,.8); }
+  #hud-crystal-count { font-size:26px; font-weight:700; letter-spacing:.04em; line-height:1.1; }
+  .crystal-caption { font-size:9px; letter-spacing:.22em; color:rgba(234,248,255,.6); }
+  #hud-crystal-pips { display:flex; gap:5px; margin-top:7px; }
+  .pip { width:11px; height:14px; background:rgba(143,245,255,.16); border:1px solid rgba(143,245,255,.35);
+    clip-path:polygon(50% 0,100% 32%,76% 100%,24% 100%,0 32%); transition:all .2s; }
+  .pip.is-filled { background:linear-gradient(160deg,#e9ffff,#56e6f5); box-shadow:0 0 12px rgba(122,246,255,.9);
+    animation:pip-pop .35s ease-out; }
+  @keyframes pip-pop { 0% { transform:scale(.4); } 70% { transform:scale(1.25); } 100% { transform:scale(1); } }
+  #hud-gravity { position:absolute; top:18px; right:18px; display:flex; align-items:center; gap:10px; padding:10px 14px; }
+  #hud-gravity-arrow { display:grid; place-items:center; width:34px; height:34px; border-radius:50%;
+    border:1px solid rgba(143,245,255,.45); color:var(--cyan); font-size:18px; transition:transform .4s, color .3s; }
+  #hud-gravity-label { font-size:12px; letter-spacing:.16em; font-weight:700; }
+  #hud-gravity-sub { font-size:10px; color:rgba(234,248,255,.58); }
+  #hud-gravity.is-flipped { border-color:rgba(200,168,255,.6); }
+  #hud-gravity.is-flipped #hud-gravity-arrow { transform:rotate(180deg); color:var(--violet); }
+  #hud-gravity.is-flipping { animation:gravity-flip .6s ease-out; }
+  @keyframes gravity-flip { 0% { transform:scale(1); } 40% { transform:scale(1.12); } 100% { transform:scale(1); } }
+  #hud-toast { position:absolute; left:50%; bottom:128px; transform:translate(-50%,10px); max-width:min(560px,80vw);
+    padding:10px 18px; font-size:13px; text-align:center; opacity:0; transition:all .25s;
+    background:var(--panel); border:1px solid rgba(143,245,255,.3); border-radius:999px; backdrop-filter:blur(8px); }
+  #hud-toast.is-visible { opacity:1; transform:translate(-50%,0); }
+  #hud-portal { position:absolute; left:50%; top:74px; transform:translateX(-50%); padding:8px 20px;
+    font-size:11px; letter-spacing:.22em; color:#e6d6ff; background:rgba(44,20,84,.6);
+    border:1px solid rgba(200,168,255,.6); border-radius:999px; box-shadow:0 0 28px rgba(176,130,255,.5);
+    display:none; }
+  #hud-portal.is-visible { display:block; }
+  #hud-bottom { position:absolute; left:0; right:0; bottom:18px; display:flex; flex-direction:column; align-items:center; gap:8px; }
+  #hud-hotbar { display:flex; gap:6px; }
+  .slot { width:62px; height:66px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px;
+    background:var(--panel); border:1px solid rgba(143,245,255,.22); border-radius:10px; transition:all .15s; position:relative; }
+  .slot-key { position:absolute; top:3px; left:6px; font-size:9px; color:rgba(234,248,255,.45); }
+  .slot-swatch { width:24px; height:24px; border-radius:4px; border:1px solid rgba(0,0,0,.35); }
+  .slot-name { font-size:8px; letter-spacing:.06em; text-transform:uppercase; color:rgba(234,248,255,.7); max-width:58px;
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .slot-count { font-size:10px; font-weight:700; color:var(--cyan); }
+  .slot.is-selected { transform:translateY(-6px); border-color:var(--cyan); box-shadow:0 0 18px rgba(143,245,255,.55); }
+  .slot.is-empty { opacity:.45; }
+  #hud-hint { font-size:9px; letter-spacing:.18em; color:rgba(234,248,255,.45); }
+  #hud-title { position:absolute; inset:0; display:none; flex-direction:column; align-items:center; justify-content:center;
+    text-align:center; gap:16px; pointer-events:none; }
+  #hud-root.is-title #hud-title { display:flex; }
+  #hud-root.is-title #hud-crosshair, #hud-root.is-title #hud-crystal-panel, #hud-root.is-title #hud-gravity,
+  #hud-root.is-title #hud-bottom, #hud-root.is-title #hud-toast { display:none; }
+  .kicker { font-size:11px; letter-spacing:.4em; color:var(--cyan); }
+  .logo { font-size:clamp(48px,9vw,108px); font-weight:800; letter-spacing:.14em; line-height:1;
+    background:linear-gradient(180deg,#ffffff,#8ff5ff 55%,#5f8dff); -webkit-background-clip:text; background-clip:text; color:transparent;
+    filter:drop-shadow(0 6px 30px rgba(143,245,255,.35)); }
+  .tagline { max-width:600px; font-size:14px; line-height:1.6; color:rgba(234,248,255,.82); }
+  .controls { display:grid; grid-template-columns:repeat(4,auto); gap:6px 18px; font-size:11px; color:rgba(234,248,255,.7); }
+  .controls b { color:var(--cyan); font-weight:600; }
+  .cta { margin-top:6px; padding:12px 30px; border-radius:999px; border:1px solid rgba(143,245,255,.65);
+    font-size:12px; letter-spacing:.28em; color:var(--ink); background:rgba(20,52,74,.55); box-shadow:0 0 26px rgba(143,245,255,.25); }
+  .overlay { position:absolute; inset:0; display:none; flex-direction:column; align-items:center; justify-content:center;
+    gap:14px; text-align:center; background:rgba(4,9,20,.55); backdrop-filter:blur(4px); }
+  #hud-win.is-visible { display:flex; }
+  #hud-win h2 { margin:0; font-size:clamp(34px,6vw,64px); letter-spacing:.16em; color:#fff;
+    text-shadow:0 0 34px rgba(200,168,255,.8); }
+  #hud-win-stats { font-size:13px; color:var(--cyan); letter-spacing:.12em; }
+  #hud-win .small { font-size:10px; letter-spacing:.24em; color:rgba(234,248,255,.6); }
+  #hud-help { position:absolute; inset:0; display:none; align-items:center; justify-content:center; background:rgba(4,9,20,.62); }
+  #hud-help.is-visible { display:flex; }
+  #hud-help .card { max-width:520px; padding:24px 28px; }
+  #hud-help h3 { margin:0 0 12px; font-size:14px; letter-spacing:.24em; color:var(--cyan); }
+  #hud-help table { width:100%; border-collapse:collapse; font-size:12px; }
+  #hud-help td { padding:5px 0; border-bottom:1px solid rgba(143,245,255,.1); }
+  #hud-help td:first-child { color:var(--cyan); width:150px; }
+  #hud-help p { font-size:11px; line-height:1.6; color:rgba(234,248,255,.65); margin:14px 0 0; }
+  @media (max-width:760px) { .slot { width:42px; height:50px; } .slot-name, #hud-hint { display:none; } }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="SKYROOT: a voxel sky where you mine, build and climb growing roots to floating islands"></canvas>
-
-<div id="hud-root">
+<canvas id="game"></canvas>
+<div id="hud-root" class="is-title">
   <div id="hud-flash"></div>
-  <div id="hud-crosshair"></div>
+  <div id="hud-crosshair" class="is-hidden"></div>
   <div id="hud-target"></div>
-
-  <div id="hud-crystal-panel" class="hud-play">
-    <div class="hud-crystal-icon"></div>
+  <aside id="hud-crystal-panel" class="panel">
+    <div class="crystal-icon"></div>
     <div>
       <div id="hud-crystal-count">0 / 5</div>
-      <div class="hud-crystal-caption">SKY CRYSTALS</div>
+      <div class="crystal-caption">SKY CRYSTALS</div>
+      <div id="hud-crystal-pips"></div>
     </div>
-    <div id="hud-crystal-pips"></div>
+  </aside>
+  <div id="hud-gravity" class="panel">
+    <span id="hud-gravity-arrow">↓</span>
+    <div><div id="hud-gravity-label">NORMAL SKY</div><div id="hud-gravity-sub">gravity pulls down</div></div>
   </div>
-
-  <div id="hud-gravity" class="hud-play" aria-live="polite">
-    <div id="hud-gravity-arrow">↓</div>
-    <div>
-      <div id="hud-gravity-label">NORMAL SKY</div>
-      <div id="hud-gravity-sub" class="hud-gravity-sub">gravity pulls down</div>
-    </div>
-  </div>
-
   <div id="hud-toast"></div>
   <div id="hud-portal">THE SKY PORTAL IS OPEN — STEP THROUGH</div>
-
-  <div id="hud-hotbar" class="hud-play"></div>
-  <div id="hud-hint" class="hud-play">1–9 SELECT · LEFT CLICK MINE · RIGHT CLICK PLACE · H HELP</div>
-
-  <div id="hud-title">
-    <div class="hud-kicker">A VOXEL SKY WITH A TWIST</div>
-    <h1 class="hud-logo">SKYROOT</h1>
-    <p class="hud-tagline">The roots grow up. The water falls into the sky. Above the line, gravity lets go — fall up to the floating islands and bring home five sky crystals.</p>
-    <div class="hud-controls">
-      <span><b>WASD</b> walk</span><span><b>Mouse</b> look</span>
-      <span><b>Space</b> jump / climb</span><span><b>Shift</b> run</span>
-      <span><b>Left click</b> mine</span><span><b>Right click</b> place</span>
-      <span><b>1–9</b> pick a block</span><span><b>H</b> help</span>
+  <div id="hud-bottom">
+    <div id="hud-hotbar"></div>
+    <div id="hud-hint">1–9 SELECT · LEFT CLICK MINE · RIGHT CLICK PLACE · H HELP</div>
+  </div>
+  <section id="hud-title">
+    <div class="kicker">A VOXEL SKY WITH A TWIST</div>
+    <div class="logo">SKYROOT</div>
+    <p class="tagline">The roots grow up. The water falls into the sky. Above the line, gravity lets go — fall up to the floating islands and bring home five sky crystals.</p>
+    <div class="controls">
+      <span><b>WASD</b> move</span><span><b>MOUSE</b> look</span><span><b>SPACE</b> jump / swim / climb</span><span><b>SHIFT</b> run</span>
+      <span><b>LEFT CLICK</b> mine</span><span><b>RIGHT CLICK</b> place</span><span><b>1–9</b> hotbar</span><span><b>H</b> help</span>
     </div>
-    <div class="hud-play-cta">CLICK TO FALL UP</div>
-  </div>
-
-  <div id="hud-win">
-    <h1>YOU ARE HOME</h1>
+    <div class="cta">CLICK TO FALL UP</div>
+  </section>
+  <section id="hud-win" class="overlay">
+    <h2>YOU ARE HOME</h2>
     <p>Every sky crystal found. The portal remembered you.</p>
-    <p id="hud-win-stats"></p>
-    <div class="hud-restart">PRESS R TO FALL AGAIN</div>
-  </div>
-
-  <div id="hud-help">
-    <h2>SKYROOT — HOW TO PLAY</h2>
-    <div class="hud-help-row"><span>Move</span><b>W A S D / arrows</b></div>
-    <div class="hud-help-row"><span>Look</span><b>Mouse (click to lock)</b></div>
-    <div class="hud-help-row"><span>Jump / swim / climb</span><b>Space</b></div>
-    <div class="hud-help-row"><span>Run</span><b>Shift</b></div>
-    <div class="hud-help-row"><span>Mine block</span><b>Left click</b></div>
-    <div class="hud-help-row"><span>Place block</span><b>Right click</b></div>
-    <div class="hud-help-row"><span>Choose block</span><b>1 – 9</b></div>
-    <div class="hud-help-row"><span>Toggle help</span><b>H</b></div>
-    <div class="hud-help-note">Plant a Skyroot block and it climbs on its own; hold Space beside its trunk to ride it. Cross the shimmering line above the valley and gravity turns over — you fall up. Find the five crystals on the island undersides, then step into the portal on the plateau. Fall out of the world and the portal sends you back.</div>
-  </div>
+    <div id="hud-win-stats"></div>
+    <div class="small">PRESS R TO FALL AGAIN</div>
+  </section>
+  <section id="hud-help">
+    <div class="card panel">
+      <h3>SKYROOT — CONTROLS</h3>
+      <table>
+        <tr><td>W A S D</td><td>walk</td></tr>
+        <tr><td>Mouse</td><td>look around (click to lock)</td></tr>
+        <tr><td>Space</td><td>jump · swim · climb skyroot</td></tr>
+        <tr><td>Shift</td><td>run</td></tr>
+        <tr><td>Left click</td><td>mine the aimed block</td></tr>
+        <tr><td>Right click</td><td>place the selected block</td></tr>
+        <tr><td>1 – 9</td><td>select hotbar slot</td></tr>
+        <tr><td>R</td><td>restart (while unlocked)</td></tr>
+        <tr><td>H</td><td>close this help</td></tr>
+      </table>
+      <p>Plant skyroot and it grows upward on its own — hold jump beside a tower to ride it. Above the gravity line at y = 36 the sky pulls you up: fall upward to the islands, and mind the void below.</p>
+    </div>
+  </section>
 </div>
-
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

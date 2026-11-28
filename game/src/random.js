@@ -1,5 +1,6 @@
-// A small seeded random number generator (mulberry32): the same seed gives the same game,
-// which is what makes the screenshot scenes repeatable.
+// Seeded pseudo-random numbers for SKYROOT.
+// mulberry32: tiny, fast, and deterministic for a given seed, so a world seed always
+// produces the same islands, the same crystals and the same screenshots.
 
 export function createRandom(seed) {
   let a = seed | 0;

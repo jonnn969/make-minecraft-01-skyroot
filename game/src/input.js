@@ -1,62 +1,62 @@
-// Keyboard and mouse for SKYROOT. Movement is held keys (WASD/arrows, shift to run, space to jump),
-// looking is pointer-locked mouse movement, the left button digs and the right button places, and
-// digits 1 to 9 choose a hotbar slot. The class only collects state: the game applies look deltas
-// to the camera and asks for a target with the raycast helper.
+// Keyboard, mouse and pointer lock, plus the voxel raycast the mining and building use.
+// The DDA march walks cell boundaries instead of sampling points, so it always reports the
+// exact block under the crosshair and the face it entered through.
 
-/**
- * March a ray through the voxel grid and return the first solid cell it enters, with the face normal
- * and the distance travelled, or null. `origin` is {x,y,z}, `dir` a direction (need not be normalised),
- * `maxDistance` in blocks.
- */
 export function raycast(world, origin, dir, maxDistance = 5) {
-  const length = Math.hypot(dir[0], dir[1], dir[2]) || 1;
-  const dx = dir[0] / length;
-  const dy = dir[1] / length;
-  const dz = dir[2] / length;
+  let dx = dir[0];
+  let dy = dir[1];
+  let dz = dir[2];
+  const len = Math.hypot(dx, dy, dz);
+  if (len === 0) return null;
+  dx /= len;
+  dy /= len;
+  dz /= len;
 
-  let x = Math.floor(origin.x);
-  let y = Math.floor(origin.y);
-  let z = Math.floor(origin.z);
+  let x = Math.floor(origin[0]);
+  let y = Math.floor(origin[1]);
+  let z = Math.floor(origin[2]);
+
   if (world.isSolid(x, y, z)) {
     return { x, y, z, id: world.get(x, y, z), normal: [0, 0, 0], distance: 0 };
   }
 
-  const stepX = Math.sign(dx);
-  const stepY = Math.sign(dy);
-  const stepZ = Math.sign(dz);
+  const stepX = dx > 0 ? 1 : dx < 0 ? -1 : 0;
+  const stepY = dy > 0 ? 1 : dy < 0 ? -1 : 0;
+  const stepZ = dz > 0 ? 1 : dz < 0 ? -1 : 0;
+
   const tDeltaX = stepX === 0 ? Infinity : Math.abs(1 / dx);
   const tDeltaY = stepY === 0 ? Infinity : Math.abs(1 / dy);
   const tDeltaZ = stepZ === 0 ? Infinity : Math.abs(1 / dz);
 
-  let tMaxX = stepX === 0 ? Infinity : (stepX > 0 ? x + 1 - origin.x : origin.x - x) / Math.abs(dx);
-  let tMaxY = stepY === 0 ? Infinity : (stepY > 0 ? y + 1 - origin.y : origin.y - y) / Math.abs(dy);
-  let tMaxZ = stepZ === 0 ? Infinity : (stepZ > 0 ? z + 1 - origin.z : origin.z - z) / Math.abs(dz);
+  let tMaxX =
+    stepX === 0 ? Infinity : stepX > 0 ? (x + 1 - origin[0]) * tDeltaX : (origin[0] - x) * tDeltaX;
+  let tMaxY =
+    stepY === 0 ? Infinity : stepY > 0 ? (y + 1 - origin[1]) * tDeltaY : (origin[1] - y) * tDeltaY;
+  let tMaxZ =
+    stepZ === 0 ? Infinity : stepZ > 0 ? (z + 1 - origin[2]) * tDeltaZ : (origin[2] - z) * tDeltaZ;
 
   let normal = [0, 0, 0];
-  let travelled = 0;
-
-  for (let guard = 0; guard < 512; guard += 1) {
+  for (let i = 0; i < 512; i++) {
+    let distance;
     if (tMaxX < tMaxY && tMaxX < tMaxZ) {
-      travelled = tMaxX;
-      if (travelled > maxDistance) break;
       x += stepX;
+      distance = tMaxX;
       tMaxX += tDeltaX;
       normal = [-stepX, 0, 0];
     } else if (tMaxY < tMaxZ) {
-      travelled = tMaxY;
-      if (travelled > maxDistance) break;
       y += stepY;
+      distance = tMaxY;
       tMaxY += tDeltaY;
       normal = [0, -stepY, 0];
     } else {
-      travelled = tMaxZ;
-      if (travelled > maxDistance) break;
       z += stepZ;
+      distance = tMaxZ;
       tMaxZ += tDeltaZ;
       normal = [0, 0, -stepZ];
     }
+    if (distance > maxDistance) return null;
     if (world.isSolid(x, y, z)) {
-      return { x, y, z, id: world.get(x, y, z), normal, distance: travelled };
+      return { x, y, z, id: world.get(x, y, z), normal, distance };
     }
   }
   return null;
@@ -65,6 +65,7 @@ export function raycast(world, origin, dir, maxDistance = 5) {
 export class Input {
   constructor(canvas, options = {}) {
     this.canvas = canvas;
+    this.document = canvas.ownerDocument ?? document;
     this.sensitivity = options.sensitivity ?? 0.0022;
     this.keys = new Set();
     this.pressed = new Set();
@@ -76,12 +77,14 @@ export class Input {
     this.locked = false;
 
     this.onKeyDown = (event) => {
-      this.keys.add(event.code);
       if (!event.repeat) this.pressed.add(event.code);
+      this.keys.add(event.code);
       if (/^Digit[1-9]$/.test(event.code)) this.slot = Number(event.code.slice(5)) - 1;
       if (event.code === 'Space' || event.code.startsWith('Arrow')) event.preventDefault();
     };
-    this.onKeyUp = (event) => this.keys.delete(event.code);
+    this.onKeyUp = (event) => {
+      this.keys.delete(event.code);
+    };
     this.onBlur = () => {
       this.keys.clear();
       this.digging = false;
@@ -90,6 +93,7 @@ export class Input {
     this.onMouseDown = (event) => {
       if (!this.locked) {
         this.requestLock();
+        event.preventDefault();
         return;
       }
       if (event.button === 0) this.digging = true;
@@ -107,85 +111,84 @@ export class Input {
       this.lookY += event.movementY ?? 0;
     };
     this.onLockChange = () => {
-      this.locked = document.pointerLockElement === this.canvas;
+      this.locked = this.document.pointerLockElement === this.canvas;
       if (!this.locked) {
         this.digging = false;
         this.placing = false;
       }
     };
 
+    const doc = this.document;
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
-    window.addEventListener('mouseup', this.onMouseUp);
-    window.addEventListener('mousemove', this.onMouseMove);
-    document.addEventListener('pointerlockchange', this.onLockChange);
     canvas.addEventListener('mousedown', this.onMouseDown);
+    window.addEventListener('mouseup', this.onMouseUp);
     canvas.addEventListener('contextmenu', this.onContextMenu);
+    doc.addEventListener('mousemove', this.onMouseMove);
+    doc.addEventListener('pointerlockchange', this.onLockChange);
   }
 
-  /** Ask for pointer lock; browsers only grant this from a user gesture such as a click. */
   requestLock() {
-    if (this.canvas.requestPointerLock) {
-      const result = this.canvas.requestPointerLock();
+    const canvas = this.canvas;
+    if (!canvas.requestPointerLock) return;
+    try {
+      const result = canvas.requestPointerLock();
       if (result && typeof result.catch === 'function') result.catch(() => {});
+    } catch {
+      // A browser may refuse without a fresh gesture; the next click tries again.
     }
   }
 
   releaseLock() {
-    if (document.pointerLockElement) document.exitPointerLock();
+    const doc = this.document;
+    if (doc.pointerLockElement === this.canvas && doc.exitPointerLock) doc.exitPointerLock();
   }
 
-  /** Take the mouse movement since the last frame, in pixels, and reset it. */
   consumeLook() {
-    const look = { x: this.lookX, y: this.lookY };
+    const out = { x: this.lookX, y: this.lookY };
     this.lookX = 0;
     this.lookY = 0;
-    return look;
+    return out;
   }
 
-  /** Held movement: forward is W/up, strafe is D/right, both in -1..1. */
   movement() {
-    const forward = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
-    const strafe = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
-    return { forward, strafe };
+    const keys = this.keys;
+    const forward = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
+    const strafe = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+    return {
+      forward,
+      strafe,
+      jump: keys.has('Space'),
+      run: keys.has('ShiftLeft') || keys.has('ShiftRight'),
+    };
   }
 
-  get jump() {
-    return this.keys.has('Space');
-  }
-
-  get run() {
-    return this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
-  }
-
-  /** Take the hotbar slot a digit asked for (0..8), or -1. */
   takeSlot() {
     const slot = this.slot;
     this.slot = -1;
     return slot;
   }
 
-  /** True once for a key press since this was last asked. */
   consumePressed(code) {
     if (!this.pressed.has(code)) return false;
     this.pressed.delete(code);
     return true;
   }
 
-  /** The block the camera's crosshair reaches, up to 5 blocks away. */
   target(world, camera, maxDistance = 5) {
-    return raycast(world, camera, camera.forward(), maxDistance);
+    return raycast(world, [camera.x, camera.y, camera.z], camera.forward(), maxDistance);
   }
 
   dispose() {
+    const doc = this.document;
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
-    window.removeEventListener('mouseup', this.onMouseUp);
-    window.removeEventListener('mousemove', this.onMouseMove);
-    document.removeEventListener('pointerlockchange', this.onLockChange);
     this.canvas.removeEventListener('mousedown', this.onMouseDown);
+    window.removeEventListener('mouseup', this.onMouseUp);
     this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+    doc.removeEventListener('mousemove', this.onMouseMove);
+    doc.removeEventListener('pointerlockchange', this.onLockChange);
   }
 }
