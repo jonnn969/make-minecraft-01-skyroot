@@ -1,252 +1,291 @@
-// World generation for SKYROOT. One seed in, one whole sky out: a rolling mainland with
-// a lake and a cave, a flat portal plateau, three floating islands with crystals tucked
-// under their roots, two waterfalls that climb instead of fall, and five skyroot stumps
-// already trying to grow. Everything is deterministic — the same seed is the same world,
-// which is how the screenshots stay reproducible.
-
+// Procedural world generation for EMBERFALL: a sea of golden clouds, seven drifting islands, Mount
+// Ember with a lava crater, the Ember Gate on the volcano skirt, a starter bridge and a few beaches.
+// Everything is driven by one seeded RNG, so seed 7 always produces the same archipelago.
 import { B } from './blocks.js';
-import { World } from './world.js';
 import { createRandom } from './random.js';
+import { World } from './world.js';
 
-export const SEA_LEVEL = 20;
-export const GRAVITY_LINE = 36;
+export const CLOUD_TOP = 8;
+export const FALL_LINE = 4;
 
-// Integer hash of a lattice point, in [0,1).
-function hash2(seed, ix, iz) {
-  let h = (seed ^ Math.imul(ix, 374761393) ^ Math.imul(iz, 668265263)) | 0;
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-}
+const VOLCANO = { x: 64, z: 64 };
+const ISLANDS = [
+  { name: 'home', x: 32, z: 32, topY: 26, r: 13, shards: 0 },
+  { name: 'north', x: 64, z: 20, topY: 32, r: 11, shards: 1 },
+  { name: 'east', x: 96, z: 44, topY: 30, r: 12, shards: 1 },
+  { name: 'south', x: 44, z: 96, topY: 34, r: 12, shards: 1 },
+  { name: 'west', x: 16, z: 72, topY: 30, r: 11, shards: 1 },
+  { name: 'far-east', x: 104, z: 88, topY: 36, r: 10, shards: 1 },
+  { name: 'volcano-skirt', x: VOLCANO.x, z: VOLCANO.z, topY: 18, r: 16, shards: 0, skirt: true },
+];
 
-const smooth = (t) => t * t * (3 - 2 * t);
-const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
-
-// Value noise: four corner hashes, smoothstep weights, bilinear blend.
-function noise2(seed, x, z) {
-  const ix = Math.floor(x);
-  const iz = Math.floor(z);
-  const fx = smooth(x - ix);
-  const fz = smooth(z - iz);
-  const a = hash2(seed, ix, iz);
-  const b = hash2(seed, ix + 1, iz);
-  const c = hash2(seed, ix, iz + 1);
-  const d = hash2(seed, ix + 1, iz + 1);
-  const top = a + (b - a) * fx;
-  const bottom = c + (d - c) * fx;
-  return top + (bottom - top) * fz;
-}
-
-// Fractal brownian motion: four octaves, amplitude halving, frequency doubling.
-function fbm(seed, x, z, octaves) {
-  let total = 0;
-  let norm = 0;
-  let amp = 0.5;
-  let freq = 1;
-  for (let i = 0; i < octaves; i++) {
-    total += noise2(seed + i * 7919, x * freq, z * freq) * amp;
-    norm += amp;
-    amp *= 0.5;
-    freq *= 2;
+function topSolid(world, x, z) {
+  for (let y = world.height - 1; y >= 0; y--) {
+    if (world.isSolid(x, y, z)) return y;
   }
-  return total / norm;
+  return -1;
+}
+
+function key(x, z) {
+  return `${x},${z}`;
+}
+
+function fillIsland(world, island, heights) {
+  const { x: ix, z: iz, topY, r } = island;
+  const minX = Math.max(0, Math.floor(ix - r));
+  const maxX = Math.min(world.width - 1, Math.ceil(ix + r));
+  const minZ = Math.max(0, Math.floor(iz - r));
+  const maxZ = Math.min(world.depth - 1, Math.ceil(iz + r));
+
+  for (let x = minX; x <= maxX; x++) {
+    for (let z = minZ; z <= maxZ; z++) {
+      const d = Math.min(1, Math.hypot(x - ix, z - iz) / r);
+      if (d >= 1) continue;
+      const dome = Math.sqrt(Math.max(0, 1 - d * d));
+      const top = topY + Math.round(dome * 2);
+      const bottom = topY - Math.round(2 + dome * 4);
+      for (let y = bottom; y <= top; y++) world.set(x, y, z, B.STONE);
+      world.set(x, top, z, B.GRASS);
+      world.set(x, top - 1, z, B.DIRT);
+      world.set(x, top - 2, z, B.DIRT);
+      world.set(x, bottom, z, B.BASALT);
+      world.set(x, bottom + 1, z, B.BASALT);
+      heights[key(x, z)] = top;
+    }
+  }
 }
 
 export function generateWorld(seed = 7) {
-  const world = new World(); // 128 x 96 x 128
-  const w = world.width;
-  const d = world.depth;
-  const heights = new Int16Array(w * d);
-  const at = (x, z) => heights[z * w + x];
+  const random = createRandom(seed);
+  const world = new World(128, 96, 128);
+  const heights = {};
 
-  // --- 1. mainland -------------------------------------------------------
-  const hillX = 70;
-  const hillZ = 62;
-  for (let z = 0; z < d; z++) {
-    for (let x = 0; x < w; x++) {
-      const n = fbm(seed, x * 0.037, z * 0.037, 4);
-      const hill = Math.exp(-((x - hillX) * (x - hillX) + (z - hillZ) * (z - hillZ)) / 1100) * 6;
-      heights[z * w + x] = 22 + Math.round(n * 9 - 2 + hill);
+  // 1. The cloud sea: a soft, non-solid layer you fall straight through. One 3x3 gap under the
+  //    volcano so Mount Ember rises from the clouds instead of floating on them.
+  for (let x = 0; x < world.width; x++) {
+    for (let z = 0; z < world.depth; z++) {
+      const underVolcano = x >= VOLCANO.x - 1 && x <= VOLCANO.x + 1 && z >= VOLCANO.z - 1 && z <= VOLCANO.z + 1;
+      if (underVolcano) continue;
+      for (let y = 6; y <= CLOUD_TOP; y++) world.set(x, y, z, B.CLOUD);
     }
   }
 
-  // --- 2. lake -----------------------------------------------------------
-  const lake = { x: 44, z: 52, r: 15 };
-  for (let z = 0; z < d; z++) {
-    for (let x = 0; x < w; x++) {
-      const dist = Math.hypot(x - lake.x, z - lake.z);
-      if (dist >= lake.r) continue;
-      const falloff = 1 - dist / lake.r;
-      const depth = Math.round(falloff * falloff * 6);
-      heights[z * w + x] = Math.min(at(x, z), SEA_LEVEL - 2 - depth);
-    }
-  }
-
-  // --- 3. portal plateau -------------------------------------------------
-  const portalX = 70;
-  const portalZ = 62;
-  const plateau = at(portalX, portalZ);
-  for (let z = 0; z < d; z++) {
-    for (let x = 0; x < w; x++) {
-      const dist = Math.hypot(x - portalX, z - portalZ);
-      if (dist >= 8) continue;
-      const blend = clamp01((dist - 5) / 3);
-      heights[z * w + x] = Math.round(plateau + (at(x, z) - plateau) * blend);
-    }
-  }
-
-  // --- 4. columns --------------------------------------------------------
-  for (let z = 0; z < d; z++) {
-    for (let x = 0; x < w; x++) {
-      const ground = at(x, z);
-      world.set(x, 0, z, B.BEDROCK);
-      for (let y = 1; y <= ground; y++) {
-        world.set(x, y, z, B.STONE);
-      }
-      if (ground >= SEA_LEVEL) {
-        world.set(x, ground, z, B.GRASS);
-        for (let k = 1; k <= 3; k++) {
-          if (ground - k > 0) world.set(x, ground - k, z, B.DIRT);
-        }
-      } else {
-        world.set(x, ground, z, B.SAND);
-        for (let y = ground + 1; y <= SEA_LEVEL; y++) world.set(x, y, z, B.WATER);
-      }
-    }
-  }
-
-  // --- 5. cave -----------------------------------------------------------
-  for (let y = 6; y <= 17; y++) {
-    for (let z = 70; z <= 86; z++) {
-      for (let x = 27; x <= 45; x++) {
-        const dx = (x - 36) / 9;
-        const dy = (y - 11) / 4.2;
-        const dz = (z - 78) / 9;
-        if (dx * dx + dy * dy + dz * dz < 1) world.set(x, y, z, B.AIR);
-      }
-    }
-  }
-  // A sloped mouth, so the cave can be walked into from the east.
-  const mouthSteps = 21;
-  const mouthY = at(46, 78);
-  for (let i = 0; i < mouthSteps; i++) {
-    const t = i / (mouthSteps - 1);
-    const cx = Math.round(46 + (36 - 46) * t);
-    const cy = Math.round(mouthY + (11 - mouthY) * t);
-    const cz = 78;
-    for (let dy = -2; dy <= 2; dy++) {
-      for (let dz = -2; dz <= 2; dz++) {
-        world.set(cx, cy + dy, cz + dz, B.AIR);
-      }
-    }
-  }
-
-  // --- 6. floating islands ----------------------------------------------
-  const islandDefs = [
-    { x: 44, z: 44, y: 46, r: 14, crystals: 2 },
-    { x: 88, z: 62, y: 50, r: 12, crystals: 2 },
-    { x: 66, z: 98, y: 54, r: 13, crystals: 1 },
-  ];
+  // 2. Seven floating islands, each a stone dome with grass on top and a dark basalt underside.
   const islands = [];
-  const crystals = [];
+  const shards = [];
+  for (const island of ISLANDS) {
+    fillIsland(world, island, heights);
+    const centerTop = island.topY + 2;
+    islands.push({
+      name: island.name,
+      x: island.x,
+      z: island.z,
+      topY: island.topY,
+      top: centerTop,
+      r: island.r,
+      skirt: Boolean(island.skirt),
+    });
 
-  islandDefs.forEach((def, islandIndex) => {
-    const rng = createRandom((seed * 31 + islandIndex * 977 + 13) | 0);
-    const { x: ix, z: iz, y: iy, r } = def;
-    const span = Math.ceil(r);
-    for (let z = iz - span; z <= iz + span; z++) {
-      for (let x = ix - span; x <= ix + span; x++) {
-        if (x < 0 || z < 0 || x >= w || z >= d) continue;
-        const d2 = ((x - ix) * (x - ix) + (z - iz) * (z - iz)) / (r * r);
-        if (d2 >= 1) continue;
-        const dome = Math.sqrt(Math.max(0, 1 - d2));
-        const top = iy + Math.round(dome * 2.5);
-        const bottom = iy - Math.round(2 + dome * 3.5);
-        for (let y = bottom; y <= top; y++) world.set(x, y, z, B.STONE);
-        world.set(x, top, z, B.GRASS);
-        world.set(x, top - 1, z, B.DIRT);
-        world.set(x, top - 2, z, B.DIRT);
+    for (let s = 0; s < island.shards; s++) {
+      const angle = random() * Math.PI * 2;
+      const radius = island.r * (0.3 + random() * 0.4);
+      const sx = Math.round(island.x + Math.cos(angle) * radius);
+      const sz = Math.round(island.z + Math.sin(angle) * radius);
+      const top = heights[key(sx, sz)];
+      if (top === undefined) continue;
+      world.set(sx, top + 1, sz, B.EMBER);
+      shards.push([sx, top + 1, sz]);
+    }
+  }
+
+  // 3. Ember trees: a short trunk and a golden 3x3 crown. Two per island, kept clear of shards.
+  const trees = [];
+  const shardSet = new Set(shards.map(([x, y, z]) => `${x},${y},${z}`));
+  for (const island of ISLANDS) {
+    if (island.skirt) continue;
+    let placed = 0;
+    let attempts = 0;
+    while (placed < 2 && attempts < 14) {
+      attempts += 1;
+      const angle = random() * Math.PI * 2;
+      const radius = island.r * (0.2 + random() * 0.35);
+      const tx = Math.round(island.x + Math.cos(angle) * radius);
+      const tz = Math.round(island.z + Math.sin(angle) * radius);
+      const top = heights[key(tx, tz)];
+      if (top === undefined) continue;
+      if (shardSet.has(`${tx},${top + 1},${tz}`)) continue;
+      // Never grow a crown around the spawn point: the player starts there and needs elbow room.
+      if (Math.hypot(tx - 32, tz - 32) < 8) continue;
+      if (world.get(tx, top, tz) !== B.GRASS) continue;
+
+      const trunk = 3 + Math.floor(random() * 2);
+      for (let i = 1; i <= trunk; i++) world.set(tx, top + i, tz, B.WOOD);
+      const crownY = top + trunk;
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dy = 0; dy <= 1; dy++) {
+            if (dx === 0 && dz === 0 && dy === 0) continue;
+            if (world.get(tx + dx, crownY + dy, tz + dz) === B.AIR) {
+              world.set(tx + dx, crownY + dy, tz + dz, B.LEAVES);
+            }
+          }
+        }
+      }
+      world.set(tx, crownY + 1, tz, B.LEAVES);
+      const sides = [
+        [2, 0],
+        [-2, 0],
+        [0, 2],
+        [0, -2],
+      ];
+      for (const [dx, dz] of sides) {
+        if (world.get(tx + dx, crownY - 1, tz + dz) === B.AIR) {
+          world.set(tx + dx, crownY - 1, tz + dz, B.LEAVES);
+        }
+      }
+      trees.push({ x: tx, y: top + 1, z: tz });
+      placed += 1;
+    }
+  }
+
+  // A small clearing at the spawn point, even if some future tree or overhang creeps in.
+  for (let x = 29; x <= 35; x++) {
+    for (let z = 29; z <= 35; z++) {
+      for (let y = 29; y <= 34; y++) {
+        const id = world.get(x, y, z);
+        if (id === B.LEAVES || id === B.WOOD) world.set(x, y, z, B.AIR);
       }
     }
-    // Crystals hang from the island's underside: random angle, radius 0.25..0.7 r.
-    for (let c = 0; c < def.crystals; c++) {
-      const angle = rng() * Math.PI * 2;
-      const radius = r * (0.25 + rng() * 0.45);
-      const x = Math.round(ix + Math.cos(angle) * radius);
-      const z = Math.round(iz + Math.sin(angle) * radius);
-      const d2 = ((x - ix) * (x - ix) + (z - iz) * (z - iz)) / (r * r);
-      const dome = Math.sqrt(Math.max(0, 1 - d2));
-      const bottom = iy - Math.round(2 + dome * 3.5);
-      const y = Math.max(1, bottom - 1);
-      world.set(x, y, z, B.CRYSTAL);
-      crystals.push([x, y, z]);
-    }
-    islands.push({ x: ix, z: iz, y: iy, r: def.r, crystals: def.crystals });
-  });
+  }
 
-  // --- 7. upward waterfalls ---------------------------------------------
-  // Four columns of water climbing from the lake surface toward the first island. Each
-  // one only fills AIR, so it stops when it meets the island's underside.
-  const falls = [
-    [38, 44],
-    [48, 44],
-  ];
-  for (const [fx, fz] of falls) {
-    for (let dz = 0; dz < 2; dz++) {
-      for (let dx = 0; dx < 2; dx++) {
-        const x = fx + dx;
-        const z = fz + dz;
-        for (let y = SEA_LEVEL + 1; y < world.height; y++) {
-          if (world.get(x, y, z) !== B.AIR) break;
-          world.set(x, y, z, B.WATER);
+  // 4. Mount Ember: a broad basalt cone, a glowing crater pool and three lava streams down the slope.
+  let summitY = 0;
+  for (let x = VOLCANO.x - 19; x <= VOLCANO.x + 19; x++) {
+    for (let z = VOLCANO.z - 19; z <= VOLCANO.z + 19; z++) {
+      if (!world.inBounds(x, 0, z)) continue;
+      const r = Math.hypot(x - VOLCANO.x, z - VOLCANO.z);
+      if (r > 18) continue;
+      const h = 14 + Math.round((18 - r) * 1.9);
+      summitY = Math.max(summitY, h);
+      const id = r <= 6 ? B.BASALT : B.STONE;
+      for (let y = 9; y <= h; y++) world.set(x, y, z, id);
+      heights[key(x, z)] = h;
+    }
+  }
+
+  // Crater bowl + lava pool.
+  for (let x = VOLCANO.x - 5; x <= VOLCANO.x + 5; x++) {
+    for (let z = VOLCANO.z - 5; z <= VOLCANO.z + 5; z++) {
+      const r = Math.hypot(x - VOLCANO.x, z - VOLCANO.z);
+      if (r > 4.2) continue;
+      const h = 14 + Math.round((18 - r) * 1.9);
+      for (let y = h - 3; y <= h; y++) world.set(x, y, z, B.AIR);
+      world.set(x, h, z, B.BASALT);
+      if (r <= 2.6) {
+        for (let y = h - 2; y <= h; y++) world.set(x, y, z, B.LAVA);
+      }
+    }
+  }
+  // Rim: basalt ring around the bowl.
+  for (let x = VOLCANO.x - 7; x <= VOLCANO.x + 7; x++) {
+    for (let z = VOLCANO.z - 7; z <= VOLCANO.z + 7; z++) {
+      const r = Math.hypot(x - VOLCANO.x, z - VOLCANO.z);
+      if (r < 3.4 || r > 5.4) continue;
+      const top = topSolid(world, x, z);
+      if (top > 0) world.set(x, top, z, B.BASALT);
+    }
+  }
+  // Lava streams: three bright veins running down the cone.
+  for (const angle of [0.6, 2.4, 4.4]) {
+    for (let i = 0; i < 6; i++) {
+      const rr = 6 + i * 1.75;
+      const x = Math.round(VOLCANO.x + Math.cos(angle) * rr);
+      const z = Math.round(VOLCANO.z + Math.sin(angle) * rr);
+      const top = topSolid(world, x, z);
+      if (top <= CLOUD_TOP + 2) continue;
+      const id = world.get(x, top, z);
+      if (id === B.BASALT || id === B.STONE) world.set(x, top, z, B.LAVA);
+    }
+  }
+
+  // 5. The Ember Gate, set into the southern slope of Mount Ember on its rocky skirt. The whole
+  //    frame faces south across the home island.
+  const gateZ = 78;
+  let footing = 0;
+  for (let x = 62; x <= 66; x++) {
+    for (let z = 76; z <= 80; z++) footing = Math.max(footing, topSolid(world, x, z));
+  }
+  const baseY = footing + 1;
+  for (let x = 62; x <= 66; x++) {
+    for (let z = 76; z <= 80; z++) {
+      // Solid basalt footing from the slope up to the platform, so the gate never floats.
+      const foot = topSolid(world, x, z);
+      for (let y = foot + 1; y <= baseY - 2; y++) world.set(x, y, z, B.BASALT);
+      world.set(x, baseY - 1, z, B.BASALT);
+    }
+  }
+  const interior = [];
+  for (let y = baseY; y <= baseY + 2; y++) {
+    // Open the arch and a shallow passage through it.
+    for (let x = 63; x <= 65; x++) {
+      for (let z = 77; z <= 79; z++) world.set(x, y, z, B.AIR);
+      interior.push([x, y, gateZ]);
+    }
+  }
+  for (let dx = -2; dx <= 2; dx++) {
+    const x = 64 + dx;
+    for (let y = baseY; y <= baseY + 4; y++) {
+      const isPost = Math.abs(dx) === 2;
+      if (isPost) world.set(x, y, gateZ, B.BASALT);
+      else if (y >= baseY + 3) world.set(x, y, gateZ, B.EMBER);
+    }
+  }
+  const gate = { x: 64, y: baseY, z: gateZ, interior, top: baseY + 4 };
+
+  // 6. A starter stone bridge north off the home island: proof that building is how you travel.
+  const homeTop = 26 + 2;
+  const bridgeTop = topSolid(world, 32, 20);
+  const bridgeY = Math.max(bridgeTop, homeTop - 1);
+  const bridgeCells = [];
+  for (let z = 20; z >= 15; z--) {
+    world.set(32, bridgeY, z, B.STONE);
+    bridgeCells.push([32, bridgeY, z]);
+  }
+
+  // 7. Gold-sand beaches on the two biggest islands.
+  for (const islandName of ['home', 'south']) {
+    const island = ISLANDS.find((i) => i.name === islandName);
+    for (let p = 0; p < 4; p++) {
+      const angle = random() * Math.PI * 2;
+      const rr = island.r * (0.72 + random() * 0.18);
+      const x = Math.round(island.x + Math.cos(angle) * rr);
+      const z = Math.round(island.z + Math.sin(angle) * rr);
+      const top = heights[key(x, z)];
+      if (top === undefined) continue;
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const t = heights[key(x + dx, z + dz)];
+          if (t === undefined) continue;
+          if (world.get(x + dx, t, z + dz) === B.GRASS) {
+            world.set(x + dx, t, z + dz, B.SAND);
+            if (random() > 0.4) world.set(x + dx, t - 1, z + dz, B.SAND);
+          }
         }
       }
     }
   }
 
-  // --- 8. portal arch ----------------------------------------------------
-  const baseY = plateau + 1;
-  const frameTop = baseY + 5;
-  const interior = [];
-  for (let y = baseY; y <= frameTop; y++) {
-    for (let dx = -2; dx <= 2; dx++) {
-      const x = portalX + dx;
-      if (Math.abs(dx) === 2) world.set(x, y, portalZ, B.STONE);
-      if (y >= frameTop - 1) world.set(x, y, portalZ, B.SKYROOT);
-    }
-  }
-  for (let y = baseY; y <= frameTop - 2; y++) {
-    for (let dx = -1; dx <= 1; dx++) {
-      const x = portalX + dx;
-      world.set(x, y, portalZ, B.AIR);
-      interior.push([x, y, portalZ]);
-    }
-  }
-
-  // --- 9. skyroot stumps -------------------------------------------------
-  const stumpSpots = [
-    [26, 30],
-    [96, 28],
-    [102, 100],
-    [22, 108],
-    [56, 114],
-  ];
-  const skyrootSpots = [];
-  for (const [sx, sz] of stumpSpots) {
-    const ground = Math.max(at(sx, sz), SEA_LEVEL);
-    world.set(sx, ground + 1, sz, B.SKYROOT);
-    skyrootSpots.push({ x: sx, y: ground, z: sz });
-  }
-
+  const spawn = { x: 32, y: homeTop + 1, z: 32, yaw: Math.PI * 0.75 };
   world.meta = {
     seed,
-    spawn: { x: 70, y: at(70, 69) + 1, z: 69, yaw: Math.PI },
-    crystals,
+    spawn,
+    shards,
     islands,
-    lake,
-    portal: { x: portalX, y: baseY, z: portalZ, interior, top: frameTop },
-    skyrootSpots,
-    surface: heights,
+    volcano: { x: VOLCANO.x, z: VOLCANO.z, summitY },
+    gate,
+    trees,
+    bridge: { x: 32, y: bridgeY, z: 20, cells: bridgeCells },
+    cloudTop: CLOUD_TOP,
   };
-
   return world;
 }

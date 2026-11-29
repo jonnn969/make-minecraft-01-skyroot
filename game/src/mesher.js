@@ -1,72 +1,71 @@
-// Turns the voxel grid into triangles. One unit-cube face table, six shades so the
-// geometry reads as lit even before the shader touches it, and a per-cell grain so a big
-// stone wall is not one flat colour. Solid faces and see-through faces go into separate
-// index ranges so the renderer can draw water (and the portal) last and blended.
+// Turns the voxel grid into one triangle soup: solid faces in the first index range, transparent
+// faces (cloud, lava, gate) in the second. Each face carries a warm per-face shade and a little grain
+// so large stone walls still read as blocks under the sunset light.
+import { B, BLOCKS } from './blocks.js';
 
-import { BLOCKS, isTransparent } from './blocks.js';
-
-// Corners are counter-clockwise seen from outside the cube, two triangles each.
+// CCW winding seen from outside the cube, shade matching a low sun in the north-east.
 const FACES = [
-  { normal: [1, 0, 0], shade: 0.86, corners: [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]] },
-  { normal: [-1, 0, 0], shade: 0.56, corners: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]] },
-  { normal: [0, 1, 0], shade: 1.16, corners: [[0, 1, 0], [0, 1, 1], [1, 1, 1], [1, 1, 0]] },
-  { normal: [0, -1, 0], shade: 0.4, corners: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]] },
-  { normal: [0, 0, 1], shade: 0.96, corners: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]] },
-  { normal: [0, 0, -1], shade: 0.66, corners: [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]] },
+  { dir: [1, 0, 0], shade: 0.88, corners: [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]] },
+  { dir: [-1, 0, 0], shade: 0.58, corners: [[0, 0, 1], [0, 1, 1], [0, 1, 0], [0, 0, 0]] },
+  { dir: [0, 1, 0], shade: 1.18, corners: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]] },
+  { dir: [0, -1, 0], shade: 0.42, corners: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]] },
+  { dir: [0, 0, 1], shade: 0.98, corners: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]] },
+  { dir: [0, 0, -1], shade: 0.68, corners: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]] },
 ];
 
-// Cheap stable hash of a cell, used for the grain that keeps large surfaces alive.
-function cellHash(x, y, z) {
-  let h = Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791);
-  h = Math.imul(h ^ (h >>> 13), 1274126177);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+function grainAt(x, y, z) {
+  const h = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453;
+  return 0.92 + (h - Math.floor(h)) * 0.16;
 }
 
 export function buildMesh(world) {
   const positions = [];
   const normals = [];
   const colors = [];
-  const emissive = [];
+  const emissives = [];
   const solidIndices = [];
   const waterIndices = [];
-
   const { width, height, depth } = world;
 
   for (let y = 0; y < height; y++) {
     for (let z = 0; z < depth; z++) {
       for (let x = 0; x < width; x++) {
-        const id = world.store[(y * depth + z) * width + x];
-        if (id === 0) continue;
+        const id = world.get(x, y, z);
+        if (id === B.AIR) continue;
         const block = BLOCKS[id];
         if (!block) continue;
-        const transparent = isTransparent(id);
-        const grain = 0.92 + cellHash(x, y, z) * 0.16;
+        const transparent = block.transparent;
+        const grain = grainAt(x, y, z);
+        const base = block.color;
 
-        for (let f = 0; f < FACES.length; f++) {
-          const face = FACES[f];
-          const nx = x + face.normal[0];
-          const ny = y + face.normal[1];
-          const nz = z + face.normal[2];
+        for (const face of FACES) {
+          const nx = x + face.dir[0];
+          const ny = y + face.dir[1];
+          const nz = z + face.dir[2];
+          const neighbour = world.get(nx, ny, nz);
+          // A transparent block only draws against something other than itself: one lava surface,
+          // one cloud sheet, no hidden inner walls.
+          if (transparent && neighbour === id) continue;
           if (world.isOpaque(nx, ny, nz)) continue;
-          // Two panes of the same water don't need the wall between them.
-          if (transparent && world.get(nx, ny, nz) === id) continue;
 
-          const base = positions.length / 3;
-          const shade = face.shade * grain;
-          const r = (block.color[0] / 255) * shade;
-          const g = (block.color[1] / 255) * shade;
-          const b = (block.color[2] / 255) * shade;
+          const vertexStart = positions.length / 3;
+          const scale = face.shade * grain;
+          const r = Math.min(1, (base[0] / 255) * scale);
+          const g = Math.min(1, (base[1] / 255) * scale);
+          const b = Math.min(1, (base[2] / 255) * scale);
 
-          for (let c = 0; c < 4; c++) {
-            const corner = face.corners[c];
+          for (const corner of face.corners) {
             positions.push(x + corner[0], y + corner[1], z + corner[2]);
-            normals.push(face.normal[0], face.normal[1], face.normal[2]);
+            normals.push(face.dir[0], face.dir[1], face.dir[2]);
             colors.push(r, g, b);
-            emissive.push(block.emissive);
+            // Emissive cells carry their block's full glow; lighting it in the water pass would
+            // double it, so the shader uses this only for classification here.
+            emissives.push(block.emissive);
           }
 
           const target = transparent ? waterIndices : solidIndices;
-          target.push(base, base + 1, base + 2, base, base + 2, base + 3);
+          target.push(vertexStart, vertexStart + 1, vertexStart + 2);
+          target.push(vertexStart, vertexStart + 2, vertexStart + 3);
         }
       }
     }
@@ -80,7 +79,7 @@ export function buildMesh(world) {
     positions: new Float32Array(positions),
     normals: new Float32Array(normals),
     colors: new Float32Array(colors),
-    emissive: new Float32Array(emissive),
+    emissive: new Float32Array(emissives),
     indices,
     waterStart: solidIndices.length,
     vertexCount: positions.length / 3,

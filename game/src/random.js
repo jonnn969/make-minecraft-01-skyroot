@@ -1,7 +1,5 @@
-// Seeded pseudo-random numbers for SKYROOT.
-// mulberry32: tiny, fast, and deterministic for a given seed, so a world seed always
-// produces the same islands, the same crystals and the same screenshots.
-
+// Deterministic seeded RNG (mulberry32). Every generator decision in EMBERFALL flows through
+// this so a given seed always rebuilds the same archipelago.
 export function createRandom(seed) {
   let a = seed | 0;
   return function random() {

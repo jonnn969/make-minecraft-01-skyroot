@@ -1,161 +1,173 @@
-// The DOM HUD: crystals, gravity state, hotbar, toasts, the portal banner and the title
-// and win overlays. update() receives one plain state object each frame and only rewrites
-// the parts that changed, so the page is not re-laid-out 60 times a second.
+// The overlay HUD: shard tally with gem pips, crumble warning bar, hotbar, toast, target label,
+// gate banner, win card and help sheet. It only touches the DOM when a value actually changes.
+import { blockName } from './blocks.js';
 
-import { blockName, BLOCKS } from './blocks.js';
-
-const hex = (rgb) => `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+const CRUMBLE_COPY = {
+  CALM: ['ISLANDS CALM', 'the edges hold — for now'],
+  WARNING: ['CRUMBLE SOON', 'blocks are about to fall'],
+  CRUMBLING: ['CRUMBLING!', 'hold on tight'],
+};
 
 export class Hud {
-  constructor(document) {
-    this.doc = document;
-    this.root = document.getElementById('hud-root');
-    this.flashEl = document.getElementById('hud-flash');
-    this.crosshair = document.getElementById('hud-crosshair');
-    this.targetEl = document.getElementById('hud-target');
-    this.countEl = document.getElementById('hud-crystal-count');
-    this.pipsEl = document.getElementById('hud-crystal-pips');
-    this.gravityEl = document.getElementById('hud-gravity');
-    this.gravityArrow = document.getElementById('hud-gravity-arrow');
-    this.gravityLabel = document.getElementById('hud-gravity-label');
-    this.gravitySub = document.getElementById('hud-gravity-sub');
-    this.hotbarEl = document.getElementById('hud-hotbar');
-    this.toastEl = document.getElementById('hud-toast');
-    this.portalEl = document.getElementById('hud-portal');
-    this.winEl = document.getElementById('hud-win');
-    this.winStats = document.getElementById('hud-win-stats');
-    this.helpEl = document.getElementById('hud-help');
+  constructor(documentRef = document) {
+    const $ = (id) => documentRef.getElementById(id);
+    this.root = $('hud-root');
+    this.flash = $('hud-flash');
+    this.crosshair = $('hud-crosshair');
+    this.target = $('hud-target');
+    this.shardCount = $('hud-shard-count');
+    this.shardPips = $('hud-shard-pips');
+    this.crumble = $('hud-crumble');
+    this.crumbleBar = $('hud-crumble-bar');
+    this.crumbleLabel = $('hud-crumble-label');
+    this.crumbleSub = $('hud-crumble-sub');
+    this.hotbar = $('hud-hotbar');
+    this.toast = $('hud-toast');
+    this.gate = $('hud-gate');
+    this.win = $('hud-win');
+    this.winStats = $('hud-win-stats');
+    this.help = $('hud-help');
 
     this.slots = [];
     this.pips = [];
-    this.flashTimer = 0;
-    this.last = {};
+    this.buildHotbar();
+    this.buildPips();
 
-    this.buildHotbar(9);
-    this.buildPips(5);
+    this.last = {
+      mode: null,
+      shards: null,
+      crumble: null,
+      signature: null,
+      slot: null,
+      message: null,
+      targetName: null,
+      gateOpen: null,
+      help: null,
+      winStats: null,
+      crumbleFill: null,
+    };
   }
 
-  buildHotbar(count) {
-    if (!this.hotbarEl) return;
-    this.hotbarEl.innerHTML = '';
-    for (let i = 0; i < count; i++) {
-      const slot = this.doc.createElement('div');
-      slot.className = 'slot';
-
-      const key = this.doc.createElement('span');
+  buildHotbar() {
+    this.hotbar.innerHTML = '';
+    for (let i = 0; i < 9; i++) {
+      const slot = document.createElement('div');
+      slot.className = 'hotbar-slot';
+      const key = document.createElement('span');
       key.className = 'slot-key';
       key.textContent = String(i + 1);
-
-      const swatch = this.doc.createElement('span');
+      const swatch = document.createElement('span');
       swatch.className = 'slot-swatch';
-
-      const name = this.doc.createElement('span');
+      const name = document.createElement('span');
       name.className = 'slot-name';
-
-      const countEl = this.doc.createElement('span');
-      countEl.className = 'slot-count';
-
-      slot.append(key, swatch, name, countEl);
-      this.hotbarEl.appendChild(slot);
-      this.slots.push({ slot, swatch, name, count: countEl });
+      const count = document.createElement('span');
+      count.className = 'slot-count';
+      slot.append(key, swatch, name, count);
+      this.hotbar.appendChild(slot);
+      this.slots.push({ slot, swatch, name, count });
     }
   }
 
-  buildPips(count) {
-    if (!this.pipsEl) return;
-    this.pipsEl.innerHTML = '';
-    for (let i = 0; i < count; i++) {
-      const pip = this.doc.createElement('span');
-      pip.className = 'pip';
-      this.pipsEl.appendChild(pip);
+  buildPips() {
+    this.shardPips.innerHTML = '';
+    for (let i = 0; i < 5; i++) {
+      const pip = document.createElement('span');
+      pip.className = 'shard-pip';
+      this.shardPips.appendChild(pip);
       this.pips.push(pip);
     }
   }
 
   update(state) {
-    const mode = state.mode ?? 'title';
-    if (this.root) {
+    const { mode } = state;
+    if (mode !== this.last.mode) {
       this.root.classList.toggle('is-title', mode === 'title');
       this.root.classList.toggle('is-won', mode === 'won');
+      this.crosshair.style.display = mode === 'play' ? '' : 'none';
+      this.last.mode = mode;
     }
 
-    const total = state.crystalTotal ?? 5;
-    const crystals = state.crystals ?? 0;
-    if (this.countEl) this.countEl.textContent = `${crystals} / ${total}`;
-    for (let i = 0; i < this.pips.length; i++) {
-      this.pips[i].classList.toggle('is-filled', i < crystals);
+    if (state.shards !== this.last.shards) {
+      this.shardCount.textContent = `${state.shards} / ${state.shardTotal}`;
+      this.pips.forEach((pip, i) => pip.classList.toggle('is-filled', i < state.shards));
+      this.last.shards = state.shards;
     }
 
-    const flipped = state.gravity === 'FLIPPED';
-    if (this.gravityEl) this.gravityEl.classList.toggle('is-flipped', flipped);
-    if (this.gravityLabel) this.gravityLabel.textContent = flipped ? 'FLIPPED SKY' : 'NORMAL SKY';
-    if (this.gravitySub) this.gravitySub.textContent = flipped ? 'gravity pulls you up' : 'gravity pulls down';
-    if (this.gravityArrow) this.gravityArrow.textContent = '↓';
-    if (this.last.gravity !== undefined && this.last.gravity !== state.gravity && this.gravityEl) {
-      this.gravityEl.classList.remove('is-flipping');
-      void this.gravityEl.offsetWidth;
-      this.gravityEl.classList.add('is-flipping');
-      clearTimeout(this.flashTimer);
-      this.flashTimer = setTimeout(() => this.gravityEl.classList.remove('is-flipping'), 700);
+    const crumbleState = state.crumble ?? 'CALM';
+    if (crumbleState !== this.last.crumble) {
+      const [label, sub] = CRUMBLE_COPY[crumbleState] ?? CRUMBLE_COPY.CALM;
+      this.crumbleLabel.textContent = label;
+      this.crumbleSub.textContent = sub;
+      this.crumble.classList.toggle('is-warning', crumbleState === 'WARNING');
+      this.crumble.classList.toggle('is-crumbling', crumbleState === 'CRUMBLING');
+      this.last.crumble = crumbleState;
     }
-    this.last.gravity = state.gravity;
+    if (typeof state.crumbleFill === 'number' && state.crumbleFill !== this.last.crumbleFill) {
+      this.crumbleBar.style.width = `${Math.max(0, Math.min(1, state.crumbleFill)) * 100}%`;
+      this.last.crumbleFill = state.crumbleFill;
+    }
 
     const hotbar = state.hotbar ?? [];
-    const signature = `${state.slot ?? -1}|${hotbar.map((h) => `${h.id}:${h.count}`).join(',')}`;
-    if (signature !== this.last.hotbar) {
-      this.last.hotbar = signature;
-      for (let i = 0; i < this.slots.length; i++) {
-        const entry = hotbar[i];
-        const parts = this.slots[i];
-        if (!entry) continue;
-        const block = BLOCKS[entry.id] ?? BLOCKS[0];
-        parts.swatch.style.background = hex(entry.color ?? block.color);
-        parts.swatch.style.boxShadow = block.emissive > 0.5 ? `0 0 10px ${hex(block.color)}` : 'none';
-        parts.name.textContent = entry.name ?? blockName(entry.id);
-        parts.count.textContent = entry.count > 0 ? String(entry.count) : '—';
-        parts.slot.classList.toggle('is-selected', i === state.slot);
-        parts.slot.classList.toggle('is-empty', !(entry.count > 0));
+    const signature = hotbar.map((entry) => `${entry.id}:${entry.count}`).join(',');
+    if (signature !== this.last.signature) {
+      hotbar.forEach((entry, i) => {
+        const ui = this.slots[i];
+        if (!ui) return;
+        ui.swatch.style.background = `rgb(${entry.color.join(',')})`;
+        ui.name.textContent = entry.name;
+        ui.count.textContent = entry.count > 0 ? String(entry.count) : '—';
+        ui.slot.classList.toggle('is-empty', entry.count === 0);
+      });
+      this.last.signature = signature;
+    }
+    if (state.slot !== this.last.slot) {
+      this.slots.forEach((ui, i) => ui.slot.classList.toggle('is-selected', i === state.slot));
+      this.last.slot = state.slot;
+    }
+
+    const message = state.message ?? '';
+    if (message !== this.last.message) {
+      this.toast.textContent = message;
+      this.toast.classList.toggle('is-visible', message.length > 0);
+      this.last.message = message;
+    }
+
+    const targetName = state.targetName ?? '';
+    if (targetName !== this.last.targetName) {
+      this.target.textContent = targetName;
+      this.target.classList.toggle('is-visible', targetName.length > 0);
+      this.last.targetName = targetName;
+    }
+
+    const gateOpen = Boolean(state.gateOpen);
+    const gateVisible = gateOpen && mode === 'play';
+    if (gateVisible !== this.last.gateOpen) {
+      this.gate.classList.toggle('is-visible', gateVisible);
+      this.last.gateOpen = gateVisible;
+    }
+
+    const help = Boolean(state.help);
+    if (help !== this.last.help) {
+      this.help.classList.toggle('is-visible', help);
+      this.last.help = help;
+    }
+
+    if (mode === 'won') {
+      this.win.classList.add('is-visible');
+      if (state.winStats && state.winStats !== this.last.winStats) {
+        this.winStats.textContent = state.winStats;
+        this.last.winStats = state.winStats;
       }
+    } else {
+      this.win.classList.remove('is-visible');
     }
-
-    if (this.toastEl) {
-      if (state.message) {
-        this.toastEl.textContent = state.message;
-        this.toastEl.classList.add('is-visible');
-      } else {
-        this.toastEl.classList.remove('is-visible');
-      }
-    }
-
-    if (this.targetEl) {
-      if (state.targetName) {
-        this.targetEl.textContent = state.targetName;
-        this.targetEl.classList.add('is-visible');
-      } else {
-        this.targetEl.classList.remove('is-visible');
-      }
-    }
-
-    if (this.portalEl) {
-      this.portalEl.classList.toggle('is-visible', Boolean(state.portalOpen) && mode === 'play');
-    }
-
-    if (this.winEl) {
-      this.winEl.classList.toggle('is-visible', mode === 'won');
-      if (this.winStats && state.winStats) this.winStats.textContent = state.winStats;
-    }
-
-    if (this.helpEl) this.helpEl.classList.toggle('is-visible', Boolean(state.help));
-
-    if (this.crosshair) this.crosshair.classList.toggle('is-hidden', mode !== 'play');
   }
 
-  flashCrystal() {
-    const el = this.flashEl;
-    if (!el) return;
-    el.classList.remove('is-flashing');
-    void el.offsetWidth;
-    el.classList.add('is-flashing');
+  flashShard() {
+    this.flash.classList.remove('shard-flash');
+    // Force a reflow so the animation can restart on a second shard in the same second.
+    void this.flash.offsetWidth;
+    this.flash.classList.add('shard-flash');
   }
 
   static nameOf(id) {

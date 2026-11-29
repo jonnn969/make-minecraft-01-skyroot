@@ -1,366 +1,376 @@
-// WebGL2 renderer for SKYROOT. Four small programs do the whole picture:
-//   sky     a fullscreen quad with a twilight gradient, a low sun and drifting clouds
-//   solid   the voxel faces, with sun shading, grain, crystal glow and height fog
-//   water   blended faces for lakes, the climbing waterfalls and the portal
-//   outline a wireframe box around the block you are aiming at
-// Meshes are rebuilt on demand from the voxel grid, so mining and building simply mark
-// the renderer dirty and the next frame picks the change up.
-
+// WebGL2 renderer for EMBERFALL. Four programs share one hand-written look: a golden sunset sky with
+// a low sun and a sea of clouds below the horizon, a solid pass with warm sun shading and height
+// haze, a blended pass for clouds/lava/living gate light, and a thin wireframe around the aimed cell.
 import { buildMesh } from './mesher.js';
 
 const SKY_VS = `#version 300 es
-in vec2 a_pos;
-out vec2 v_uv;
+in vec2 aPos;
+out vec2 vUv;
 void main() {
-  v_uv = a_pos;
-  gl_Position = vec4(a_pos, 0.0, 1.0);
+  vUv = aPos;
+  gl_Position = vec4(aPos, 0.0, 1.0);
 }`;
 
 const SKY_FS = `#version 300 es
 precision highp float;
-in vec2 v_uv;
+in vec2 vUv;
+out vec4 outColor;
 uniform vec3 uForward;
 uniform vec3 uRight;
 uniform vec3 uUp;
-uniform float uTanHalf;
 uniform float uAspect;
+uniform float uTanHalfFov;
 uniform float uTime;
-out vec4 outColor;
 
-float hash21(vec2 p) {
-  p = fract(p * vec2(123.34, 345.45));
-  p += dot(p, p + 34.345);
-  return fract(p.x * p.y);
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
-float vnoise(vec2 p) {
+float noise(vec2 p) {
   vec2 i = floor(p);
   vec2 f = fract(p);
   f = f * f * (3.0 - 2.0 * f);
-  float a = hash21(i);
-  float b = hash21(i + vec2(1.0, 0.0));
-  float c = hash21(i + vec2(0.0, 1.0));
-  float d = hash21(i + vec2(1.0, 1.0));
+  float a = hash(i);
+  float b = hash(i + vec2(1.0, 0.0));
+  float c = hash(i + vec2(0.0, 1.0));
+  float d = hash(i + vec2(1.0, 1.0));
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 float fbm(vec2 p) {
-  float sum = 0.0;
-  float amp = 0.5;
-  for (int i = 0; i < 4; i++) {
-    sum += vnoise(p) * amp;
+  float v = 0.0;
+  float a = 0.5;
+  for (int i = 0; i < 5; i++) {
+    v += a * noise(p);
     p *= 2.03;
-    amp *= 0.5;
+    a *= 0.5;
   }
-  return sum;
+  return v;
 }
 
 void main() {
-  vec3 dir = normalize(uForward + uRight * (v_uv.x * uTanHalf * uAspect) + uUp * (v_uv.y * uTanHalf));
+  vec3 dir = normalize(uForward + uRight * vUv.x * uAspect * uTanHalfFov + uUp * vUv.y * uTanHalfFov);
+
+  vec3 horizon = vec3(0.98, 0.62, 0.28);
+  vec3 rose = vec3(0.85, 0.45, 0.42);
+  vec3 zenith = vec3(0.16, 0.12, 0.34);
+
   float h = clamp(dir.y, 0.0, 1.0);
-  vec3 sky = mix(vec3(0.52, 0.76, 0.84), vec3(0.07, 0.10, 0.30), pow(h, 0.55));
-  float haze = pow(1.0 - h, 6.0);
-  sky += vec3(0.18, 0.12, 0.05) * haze;
+  vec3 col = mix(horizon, rose, smoothstep(0.0, 0.34, h));
+  col = mix(col, zenith, smoothstep(0.24, 1.0, h));
 
-  vec3 sunDir = normalize(vec3(0.38, 0.16, 0.92));
+  // The low sun: a hot disc and a wide orange bloom.
+  vec3 sunDir = normalize(vec3(0.55, -0.08, 0.82));
   float sd = max(dot(dir, sunDir), 0.0);
-  sky += vec3(1.0, 0.62, 0.36) * (pow(sd, 120.0) * 0.9 + pow(sd, 14.0) * 0.1);
+  col += vec3(1.0, 0.95, 0.82) * pow(sd, 200.0) * 1.2;
+  col += vec3(1.0, 0.62, 0.3) * pow(sd, 24.0) * 0.25;
 
-  if (dir.y > 0.03) {
-    vec2 p = dir.xz / dir.y;
-    float t = uTime * 0.012;
-    float n = fbm(p * 0.35 + vec2(t, t * 0.4));
-    float mask = smoothstep(0.52, 0.78, n);
-    float fade = smoothstep(0.03, 0.35, dir.y);
-    vec3 cloud = mix(vec3(0.55, 0.72, 0.82), vec3(0.95, 0.98, 1.0), n);
-    sky = mix(sky, cloud, mask * fade * 0.75);
+  // Below the horizon the cloud sea glows: warm gold billows drifting slowly.
+  float sea = smoothstep(0.03, -0.42, dir.y);
+  if (sea > 0.001) {
+    float angle = atan(dir.x, dir.z);
+    vec2 cp = vec2(angle * 1.6 + uTime * 0.008, dir.y * 5.5 - uTime * 0.004);
+    float billow = fbm(cp * 2.4);
+    vec3 gold = mix(vec3(0.95, 0.72, 0.42), vec3(0.82, 0.5, 0.3), billow);
+    col = mix(col, gold, sea * 0.88);
+    float ripple = smoothstep(0.55, 0.9, fbm(cp * 4.0 + 11.0));
+    col += vec3(0.25, 0.13, 0.02) * ripple * sea * 0.35;
   }
 
-  outColor = vec4(sky, 1.0);
+  // A few high wisps above, lit from below.
+  if (dir.y > 0.06) {
+    vec2 wp = vec2(atan(dir.x, dir.z) * 2.2, dir.y * 6.0);
+    float w = smoothstep(0.55, 0.85, fbm(wp * 1.5 + vec2(uTime * 0.006, 0.0)));
+    col = mix(col, vec3(0.98, 0.78, 0.62), w * 0.28 * smoothstep(0.06, 0.4, dir.y));
+  }
+
+  outColor = vec4(col, 1.0);
 }`;
 
-const SOLID_VS = `#version 300 es
-in vec3 a_pos;
-in vec3 a_normal;
-in vec3 a_color;
-in float a_emissive;
+const WORLD_VS = `#version 300 es
+in vec3 aPos;
+in vec3 aNormal;
+in vec3 aColor;
+in float aEmissive;
 uniform mat4 uViewProj;
-out vec3 v_pos;
-out vec3 v_normal;
-out vec3 v_color;
-out float v_emissive;
+out vec3 vWorld;
+out vec3 vNormal;
+out vec3 vColor;
+out float vEmissive;
 void main() {
-  v_pos = a_pos;
-  v_normal = a_normal;
-  v_color = a_color;
-  v_emissive = a_emissive;
-  gl_Position = uViewProj * vec4(a_pos, 1.0);
+  vWorld = aPos;
+  vNormal = aNormal;
+  vColor = aColor;
+  vEmissive = aEmissive;
+  gl_Position = uViewProj * vec4(aPos, 1.0);
 }`;
 
 const SOLID_FS = `#version 300 es
 precision highp float;
-in vec3 v_pos;
-in vec3 v_normal;
-in vec3 v_color;
-in float v_emissive;
-uniform vec3 uCamera;
-uniform vec3 uFogColor;
-uniform vec3 uPortal;
-uniform float uPortalGlow;
+in vec3 vWorld;
+in vec3 vNormal;
+in vec3 vColor;
+in float vEmissive;
 out vec4 outColor;
+uniform vec3 uCamPos;
+uniform vec3 uGate;
+uniform float uGateGlow;
+uniform float uEruption;
+uniform vec3 uFogColor;
+uniform float uTime;
 
-float hash31(vec3 p) {
-  p = fract(p * 0.1031);
-  p += dot(p, p.yzx + 33.33);
-  return fract((p.x + p.y) * p.z);
+float hash(vec3 p) {
+  return fract(sin(dot(floor(p), vec3(127.1, 311.7, 74.7))) * 43758.5453);
 }
 
 void main() {
-  vec3 n = normalize(v_normal);
-  float sun = max(dot(n, normalize(vec3(0.42, 0.78, 0.35))), 0.0);
-  float shade = 0.74 + sun * 0.26;
-  vec3 color = v_color * shade;
+  vec3 n = normalize(vNormal);
+  vec3 sunDir = normalize(vec3(0.55, 0.35, 0.75));
+  float sun = max(dot(n, sunDir), 0.0);
+  float shade = 0.72 + sun * 0.28;
 
-  float speck = hash31(floor(v_pos * 9.0));
-  color *= 0.94 + speck * 0.11;
+  // Per-block grain, twinkling very slightly with the sunset.
+  float grain = hash(vWorld * 1.7);
+  float speckle = 0.96 + grain * 0.08 + sin(uTime * 0.7 + grain * 40.0) * 0.012;
 
-  if (v_emissive > 0.001) {
-    color += v_color * v_emissive * 0.85;
-    color += vec3(0.10, 0.42, 0.46) * v_emissive * 0.22;
+  vec3 col = vColor * shade * speckle;
+
+  // Emissive blocks glow and bleed a little warm light into their own faces.
+  float em = clamp(vEmissive, 0.0, 1.0);
+  col += vColor * em * 0.9 + vec3(0.45, 0.16, 0.02) * em * 0.25;
+
+  // The gate's halo in the world, strongest when all five shards are home.
+  vec3 gd = vWorld + 0.5 - uGate;
+  float halo = uGateGlow * exp(-dot(gd, gd) * 0.08) * 0.25;
+  col += vec3(1.0, 0.8, 0.35) * halo;
+
+  // Mount Ember's breath: a slow orange pulse high on the cone.
+  if (uEruption > 0.001) {
+    vec3 vd = vWorld + 0.5 - vec3(64.0, 46.0, 64.0);
+    float vg = exp(-dot(vd, vd) * 0.0016);
+    col += vec3(1.0, 0.36, 0.08) * vg * uEruption * 0.9;
   }
 
-  vec3 dp = v_pos + 0.5 - uPortal;
-  float halo = uPortalGlow * exp(-dot(dp, dp) * 0.1) * 0.2;
-  color += vec3(0.56, 0.38, 1.0) * halo;
-
-  float dist = length(v_pos - uCamera);
-  float fogDist = smoothstep(30.0, 138.0, dist);
-  float fogHeight = smoothstep(40.0, 92.0, v_pos.y) * 0.72;
+  // Warm haze: far fog plus a low, thick layer near the cloud sea.
+  float dist = length(vWorld - uCamPos);
+  float fogDist = smoothstep(30.0, 140.0, dist);
+  float fogHeight = smoothstep(12.0, 60.0, vWorld.y) * 0.6;
   float fog = 1.0 - (1.0 - fogDist) * (1.0 - fogHeight);
-  color = mix(color, uFogColor, fog);
+  col = mix(col, uFogColor, fog);
 
-  outColor = vec4(color, 1.0);
+  outColor = vec4(col, 1.0);
 }`;
-
-const WATER_VS = SOLID_VS;
 
 const WATER_FS = `#version 300 es
 precision highp float;
-in vec3 v_pos;
-in vec3 v_normal;
-in vec3 v_color;
-in float v_emissive;
-uniform vec3 uCamera;
-uniform vec3 uFogColor;
-uniform vec3 uPortal;
-uniform float uGlow;
-uniform float uTime;
+in vec3 vWorld;
+in vec3 vNormal;
+in vec3 vColor;
+in float vEmissive;
 out vec4 outColor;
+uniform vec3 uCamPos;
+uniform vec3 uGate;
+uniform float uGateGlow;
+uniform vec3 uFogColor;
+uniform float uTime;
+
+float hash2(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
 
 void main() {
-  float wave = sin(v_pos.y * 2.1 - uTime * 5.0 + sin(v_pos.x * 0.8 + v_pos.z * 0.8) * 2.2);
-  float band = 0.5 + 0.5 * wave;
-  vec3 color = v_color * (0.78 + 0.38 * band);
-  float alpha = 0.5 + 0.26 * band;
+  vec3 col = vColor;
+  float alpha = 0.8;
+  float em = vEmissive;
 
-  if (v_emissive > 0.5) {
-    float ang = atan(v_pos.z - uPortal.z, v_pos.x - uPortal.x);
-    float radius = length(v_pos.xz - uPortal.xz);
-    float swirl = sin(ang * 3.0 + radius * 1.6 - uTime * 2.2);
-    float bright = 0.7 + 0.3 * swirl;
-    float burn = 1.0 + (uGlow - 1.0) * 0.3;
-    color = v_color * bright * burn;
-    color += vec3(0.36, 0.22, 0.62) * (0.5 + 0.5 * sin(v_pos.y * 3.0 - uTime * 3.0)) * 0.5;
-    alpha = 0.58 + 0.3 * bright;
+  if (em < 0.1) {
+    // Cloud: soft, bright, slowly drifting. Each cell catches a little more or less of the sun so
+    // the sheet reads as billows rather than one flat plane.
+    float wave = sin(vWorld.x * 0.5 + uTime * 0.7 + sin(vWorld.z * 0.5) * 1.5);
+    float cell = hash2(floor(vWorld.xz + 0.5));
+    float bright = 0.94 + 0.04 * wave + cell * 0.05;
+    vec3 cloudCol = mix(vec3(1.0, 0.97, 0.9), vec3(1.0, 0.85, 0.6), 0.12 + cell * 0.3);
+    col = cloudCol * bright;
+    alpha = 0.72;
+  } else if (vColor.r > vColor.g * 1.8) {
+    // Lava: molten swirl with a rolling pulse.
+    float burn = 1.0 + 0.25 * sin(uTime * 3.0 + vWorld.x * 1.3 + vWorld.z * 1.1);
+    col = vec3(1.0, 0.42, 0.1) * burn;
+    col += vec3(1.0, 0.8, 0.3) * pow(max(sin(uTime * 2.0 + vWorld.x + vWorld.z), 0.0), 4.0) * 0.5;
+    alpha = 0.92;
+  } else {
+    // The gate: shimmering gold, breathing with the shards.
+    float shimmer = 0.6 + 0.3 * sin(uTime * 2.0 + vWorld.x + vWorld.z);
+    col = mix(vColor, vec3(1.0, 0.93, 0.65), 0.4) * (1.1 + shimmer * 0.4);
+    alpha = shimmer;
+    vec3 gd = vWorld + 0.5 - uGate;
+    col += vec3(1.0, 0.75, 0.32) * uGateGlow * exp(-dot(gd, gd) * 0.05) * 0.2;
   }
 
-  float dist = length(v_pos - uCamera);
-  float fogDist = smoothstep(30.0, 138.0, dist);
-  float fogHeight = smoothstep(40.0, 92.0, v_pos.y) * 0.72;
+  float dist = length(vWorld - uCamPos);
+  float fogDist = smoothstep(30.0, 140.0, dist);
+  float fogHeight = smoothstep(12.0, 60.0, vWorld.y) * 0.6;
   float fog = 1.0 - (1.0 - fogDist) * (1.0 - fogHeight);
-  color = mix(color, uFogColor, fog);
-  alpha = min(alpha, 0.95) * (1.0 - fog * 0.35);
+  // The cloud sheet keeps more of its own light than rock does, so the sea still billows at range.
+  float fogAmount = em < 0.1 ? fog * 0.55 : fog;
+  col = mix(col, uFogColor, fogAmount);
+  alpha *= 1.0 - fog * 0.35;
 
-  outColor = vec4(color, alpha);
+  outColor = vec4(col, alpha);
 }`;
 
 const OUTLINE_VS = `#version 300 es
-in vec3 a_pos;
+in vec3 aPos;
 uniform mat4 uViewProj;
-uniform vec3 uOffset;
+uniform vec3 uCell;
 void main() {
-  gl_Position = uViewProj * vec4(a_pos + uOffset, 1.0);
+  vec3 p = uCell + 0.5 + (aPos - 0.5) * 1.008;
+  gl_Position = uViewProj * vec4(p, 1.0);
 }`;
 
 const OUTLINE_FS = `#version 300 es
 precision highp float;
-uniform vec4 uColor;
 out vec4 outColor;
 void main() {
-  outColor = uColor;
+  outColor = vec4(1.0, 0.9, 0.7, 0.9);
 }`;
 
-const FOG = [0.47, 0.62, 0.72];
+function perspective(fovDeg, aspect, near, far) {
+  const f = 1 / Math.tan((fovDeg * Math.PI) / 360);
+  const nf = 1 / (near - far);
+  return new Float32Array([
+    f / aspect, 0, 0, 0,
+    0, f, 0, 0,
+    0, 0, (far + near) * nf, -1,
+    0, 0, 2 * far * near * nf, 0,
+  ]);
+}
+
+function multiply(a, b) {
+  const out = new Float32Array(16);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      out[c * 4 + r] =
+        a[r] * b[c * 4] +
+        a[4 + r] * b[c * 4 + 1] +
+        a[8 + r] * b[c * 4 + 2] +
+        a[12 + r] * b[c * 4 + 3];
+    }
+  }
+  return out;
+}
 
 function compile(gl, type, source) {
   const shader = gl.createShader(type);
   gl.shaderSource(shader, source);
   gl.compileShader(shader);
   if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(shader);
-    gl.deleteShader(shader);
-    throw new Error(`shader compile failed: ${log}`);
+    throw new Error(`Shader compile failed: ${gl.getShaderInfoLog(shader)}`);
   }
   return shader;
 }
 
 function program(gl, vsSource, fsSource) {
-  const vs = compile(gl, gl.VERTEX_SHADER, vsSource);
-  const fs = compile(gl, gl.FRAGMENT_SHADER, fsSource);
   const prog = gl.createProgram();
-  gl.attachShader(prog, vs);
-  gl.attachShader(prog, fs);
+  gl.attachShader(prog, compile(gl, gl.VERTEX_SHADER, vsSource));
+  gl.attachShader(prog, compile(gl, gl.FRAGMENT_SHADER, fsSource));
+  // Shared attribute locations so one VAO feeds both world passes.
+  gl.bindAttribLocation(prog, 0, 'aPos');
+  gl.bindAttribLocation(prog, 1, 'aNormal');
+  gl.bindAttribLocation(prog, 2, 'aColor');
+  gl.bindAttribLocation(prog, 3, 'aEmissive');
   gl.linkProgram(prog);
-  gl.deleteShader(vs);
-  gl.deleteShader(fs);
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    throw new Error(`program link failed: ${gl.getProgramInfoLog(prog)}`);
+    throw new Error(`Program link failed: ${gl.getProgramInfoLog(prog)}`);
   }
   return prog;
-}
-
-function uniforms(gl, prog, names) {
-  const out = {};
-  for (const name of names) out[name] = gl.getUniformLocation(prog, name);
-  return out;
-}
-
-// Column-major 4x4 multiply: a * b.
-function multiply(a, b) {
-  const out = new Float32Array(16);
-  for (let c = 0; c < 4; c++) {
-    for (let r = 0; r < 4; r++) {
-      let sum = 0;
-      for (let k = 0; k < 4; k++) sum += a[k * 4 + r] * b[c * 4 + k];
-      out[c * 4 + r] = sum;
-    }
-  }
-  return out;
-}
-
-function perspective(fovDeg, aspect, near, far) {
-  const f = 1 / Math.tan((fovDeg * Math.PI) / 360);
-  const nf = 1 / (near - far);
-  const out = new Float32Array(16);
-  out[0] = f / aspect;
-  out[5] = f;
-  out[10] = (far + near) * nf;
-  out[11] = -1;
-  out[14] = 2 * far * near * nf;
-  return out;
-}
-
-// The 12 edges of a unit cube grown slightly, so the box never z-fights its block.
-function outlineVertices() {
-  const lo = -0.004;
-  const hi = 1.004;
-  const c = [
-    [lo, lo, lo], [hi, lo, lo], [hi, lo, hi], [lo, lo, hi],
-    [lo, hi, lo], [hi, hi, lo], [hi, hi, hi], [lo, hi, hi],
-  ];
-  const edges = [
-    [0, 1], [1, 2], [2, 3], [3, 0],
-    [4, 5], [5, 6], [6, 7], [7, 4],
-    [0, 4], [1, 5], [2, 6], [3, 7],
-  ];
-  const verts = [];
-  for (const [a, b] of edges) verts.push(...c[a], ...c[b]);
-  return new Float32Array(verts);
 }
 
 export class Renderer {
   constructor() {
     this.gl = null;
-    this.canvas = null;
-    this.programs = {};
-    this.mesh = null;
     this.world = null;
-    this.dirty = true;
-    this.portal = [0, 0, 0];
-    this.portalGlow = 0;
+    this.gate = [0, 0, 0];
+    this.gateGlow = 0;
     this.highlight = null;
-    this.dpr = 1;
-    this.width = 1;
-    this.height = 1;
+    this.eruptionGlow = 0;
+    this.fogColor = [0.92, 0.66, 0.48];
+    this.dirty = false;
+    this.waterStart = 0;
+    this.indexCount = 0;
   }
 
   init(canvas) {
-    this.canvas = canvas;
-    const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true });
+    const gl = canvas.getContext('webgl2', { antialias: true, alpha: false });
     if (!gl) throw new Error('WebGL2 is not available in this browser.');
     this.gl = gl;
+    this.canvas = canvas;
 
-    const sky = program(gl, SKY_VS, SKY_FS);
-    const solid = program(gl, SOLID_VS, SOLID_FS);
-    const water = program(gl, WATER_VS, WATER_FS);
-    const outline = program(gl, OUTLINE_VS, OUTLINE_FS);
-    this.programs = {
-      sky: { prog: sky, u: uniforms(gl, sky, ['uForward', 'uRight', 'uUp', 'uTanHalf', 'uAspect', 'uTime']) },
-      solid: {
-        prog: solid,
-        u: uniforms(gl, solid, ['uViewProj', 'uCamera', 'uFogColor', 'uPortal', 'uPortalGlow']),
-      },
-      water: {
-        prog: water,
-        u: uniforms(gl, water, ['uViewProj', 'uCamera', 'uFogColor', 'uPortal', 'uGlow', 'uTime']),
-      },
-      outline: { prog: outline, u: uniforms(gl, outline, ['uViewProj', 'uOffset', 'uColor']) },
-    };
+    this.skyProgram = program(gl, SKY_VS, SKY_FS);
+    this.solidProgram = program(gl, WORLD_VS, SOLID_FS);
+    this.waterProgram = program(gl, WORLD_VS, WATER_FS);
+    this.outlineProgram = program(gl, OUTLINE_VS, OUTLINE_FS);
 
-    // Sky: one quad, two triangles.
     this.skyVao = gl.createVertexArray();
     gl.bindVertexArray(this.skyVao);
-    const skyBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    const skyBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, skyBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
-    // World mesh buffers, filled by uploadMesh.
-    this.meshVao = gl.createVertexArray();
-    gl.bindVertexArray(this.meshVao);
-    this.buffers = {
-      position: gl.createBuffer(),
-      normal: gl.createBuffer(),
-      color: gl.createBuffer(),
-      emissive: gl.createBuffer(),
-      index: gl.createBuffer(),
-    };
-    const bind = (buffer, size, location) => {
+    // World mesh: four attribute buffers + one shared index buffer.
+    this.worldVao = gl.createVertexArray();
+    gl.bindVertexArray(this.worldVao);
+    this.positionBuffer = gl.createBuffer();
+    this.normalBuffer = gl.createBuffer();
+    this.colorBuffer = gl.createBuffer();
+    this.emissiveBuffer = gl.createBuffer();
+    this.indexBuffer = gl.createBuffer();
+    for (const [buffer, location, size] of [
+      [this.positionBuffer, 0, 3],
+      [this.normalBuffer, 1, 3],
+      [this.colorBuffer, 2, 3],
+    ]) {
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.enableVertexAttribArray(location);
       gl.vertexAttribPointer(location, size, gl.FLOAT, false, 0, 0);
-    };
-    bind(this.buffers.position, 3, 0);
-    bind(this.buffers.normal, 3, 1);
-    bind(this.buffers.color, 3, 2);
-    bind(this.buffers.emissive, 1, 3);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.buffers.index);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.emissiveBuffer);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer);
 
-    // Outline: fixed cube edges, moved by a uniform per frame.
+    // Outline: the twelve edges of a unit box.
+    const e = 0;
+    const o = 1;
+    const edges = [];
+    const corners = [
+      [e, e, e], [o, e, e], [o, o, e], [e, o, e],
+      [e, e, o], [o, e, o], [o, o, o], [e, o, o],
+    ];
+    const pairs = [
+      [0, 1], [1, 2], [2, 3], [3, 0],
+      [4, 5], [5, 6], [6, 7], [7, 4],
+      [0, 4], [1, 5], [2, 6], [3, 7],
+    ];
+    for (const [a, b] of pairs) {
+      edges.push(...corners[a], ...corners[b]);
+    }
     this.outlineVao = gl.createVertexArray();
     gl.bindVertexArray(this.outlineVao);
-    const edgeBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, edgeBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, outlineVertices(), gl.STATIC_DRAW);
+    const outlineBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, outlineBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(edges), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-    this.edgeCount = 24;
 
     gl.bindVertexArray(null);
+
     gl.enable(gl.DEPTH_TEST);
-    gl.depthFunc(gl.LEQUAL);
     gl.enable(gl.CULL_FACE);
     gl.cullFace(gl.BACK);
-    gl.clearColor(FOG[0], FOG[1], FOG[2], 1);
+    gl.clearColor(this.fogColor[0], this.fogColor[1], this.fogColor[2], 1);
+
+    this.identity = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
     this.resize();
     return this;
   }
@@ -368,50 +378,47 @@ export class Renderer {
   resize() {
     const gl = this.gl;
     if (!gl) return;
-    const canvas = this.canvas;
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const width = Math.max(1, Math.floor((canvas.clientWidth || 1280) * dpr));
-    const height = Math.max(1, Math.floor((canvas.clientHeight || 720) * dpr));
-    this.dpr = dpr;
-    this.width = width;
-    this.height = height;
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
+    const width = Math.floor(this.canvas.clientWidth * dpr) || this.canvas.width;
+    const height = Math.floor(this.canvas.clientHeight * dpr) || this.canvas.height;
+    if (this.canvas.width !== width || this.canvas.height !== height) {
+      this.canvas.width = width;
+      this.canvas.height = height;
     }
-    gl.viewport(0, 0, width, height);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
   }
 
-  // Mark the mesh stale; when the world is already known, build it now so shot staging
-  // and the HUD see a consistent renderer.
   rebuild() {
-    if (this.world) {
-      this.uploadMesh(this.world);
-      this.dirty = false;
-    } else {
-      this.dirty = true;
-    }
+    if (!this.world) return;
+    this.uploadMesh(buildMesh(this.world));
+    this.dirty = false;
   }
 
-  uploadMesh(world) {
+  uploadMesh(mesh) {
     const gl = this.gl;
-    if (!gl || !world) return;
-    const mesh = buildMesh(world);
-    this.world = world;
-    this.mesh = mesh;
-    gl.bindVertexArray(this.meshVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.position);
+    if (!gl) return;
+    gl.bindVertexArray(this.worldVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, mesh.positions, gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.normal);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.normalBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, mesh.normals, gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.color);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.colorBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, mesh.colors, gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.emissive);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.emissiveBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, mesh.emissive, gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.buffers.index);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.DYNAMIC_DRAW);
     gl.bindVertexArray(null);
-    this.dirty = false;
+    this.waterStart = mesh.waterStart;
+    this.indexCount = mesh.indices.length;
+  }
+
+  viewProjection(camera) {
+    const fov = camera.fov ?? 72;
+    const aspect = this.canvas.width / Math.max(1, this.canvas.height);
+    const proj = perspective(fov, aspect, 0.1, 400);
+    const view = camera.viewMatrix();
+    return multiply(proj, view);
   }
 
   render(world, camera, time) {
@@ -419,88 +426,76 @@ export class Renderer {
     if (!gl) return;
     if (world !== this.world) {
       this.world = world;
-      this.dirty = true;
+      this.rebuild();
+    } else if (this.dirty) {
+      this.rebuild();
     }
-    if (this.dirty) this.rebuild();
 
-    const aspect = this.width / this.height;
-    const view = camera.viewMatrix();
-    const proj = perspective(camera.fov, aspect, 0.1, 400);
-    const viewProj = multiply(proj, view);
-
-    // Basis straight out of the view rotation, so roll turns the sky too.
-    const forward = [-view[2], -view[6], -view[10]];
-    const right = [view[0], view[4], view[8]];
-    const up = [view[1], view[5], view[9]];
-    const tanHalf = Math.tan((camera.fov * Math.PI) / 360);
-
+    this.resize();
+    gl.clearColor(this.fogColor[0], this.fogColor[1], this.fogColor[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    // Sky.
+    const vp = this.viewProjection(camera);
+    const basis = camera.basis();
+
+    // Sky first, without depth, filling every pixel above the horizon.
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
-    gl.useProgram(this.programs.sky.prog);
-    const su = this.programs.sky.u;
-    gl.uniform3fv(su.uForward, forward);
-    gl.uniform3fv(su.uRight, right);
-    gl.uniform3fv(su.uUp, up);
-    gl.uniform1f(su.uTanHalf, tanHalf);
-    gl.uniform1f(su.uAspect, aspect);
-    gl.uniform1f(su.uTime, time);
+    gl.disable(gl.CULL_FACE);
+    gl.useProgram(this.skyProgram);
+    gl.uniform3fv(gl.getUniformLocation(this.skyProgram, 'uForward'), basis.forward);
+    gl.uniform3fv(gl.getUniformLocation(this.skyProgram, 'uRight'), basis.right);
+    gl.uniform3fv(gl.getUniformLocation(this.skyProgram, 'uUp'), basis.up);
+    gl.uniform1f(gl.getUniformLocation(this.skyProgram, 'uAspect'), this.canvas.width / Math.max(1, this.canvas.height));
+    gl.uniform1f(gl.getUniformLocation(this.skyProgram, 'uTanHalfFov'), Math.tan((camera.fov * Math.PI) / 360));
+    gl.uniform1f(gl.getUniformLocation(this.skyProgram, 'uTime'), time);
     gl.bindVertexArray(this.skyVao);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.depthMask(true);
     gl.enable(gl.DEPTH_TEST);
-
-    if (!this.mesh) {
-      gl.bindVertexArray(null);
-      return;
-    }
+    gl.enable(gl.CULL_FACE);
 
     // Solid world.
-    gl.useProgram(this.programs.solid.prog);
-    const pu = this.programs.solid.u;
-    gl.uniformMatrix4fv(pu.uViewProj, false, viewProj);
-    gl.uniform3fv(pu.uCamera, [camera.x, camera.y, camera.z]);
-    gl.uniform3fv(pu.uFogColor, FOG);
-    gl.uniform3fv(pu.uPortal, this.portal);
-    gl.uniform1f(pu.uPortalGlow, this.portalGlow);
-    gl.bindVertexArray(this.meshVao);
-    const solidCount = this.mesh.waterStart;
-    if (solidCount > 0) gl.drawElements(gl.TRIANGLES, solidCount, gl.UNSIGNED_INT, 0);
+    gl.useProgram(this.solidProgram);
+    gl.uniformMatrix4fv(gl.getUniformLocation(this.solidProgram, 'uViewProj'), false, vp);
+    gl.uniform3f(gl.getUniformLocation(this.solidProgram, 'uCamPos'), camera.x, camera.y, camera.z);
+    gl.uniform3fv(gl.getUniformLocation(this.solidProgram, 'uGate'), this.gate);
+    gl.uniform1f(gl.getUniformLocation(this.solidProgram, 'uGateGlow'), this.gateGlow);
+    gl.uniform1f(gl.getUniformLocation(this.solidProgram, 'uEruption'), this.eruptionGlow);
+    gl.uniform3fv(gl.getUniformLocation(this.solidProgram, 'uFogColor'), this.fogColor);
+    gl.uniform1f(gl.getUniformLocation(this.solidProgram, 'uTime'), time);
+    gl.bindVertexArray(this.worldVao);
+    gl.drawElements(gl.TRIANGLES, this.waterStart, gl.UNSIGNED_INT, 0);
 
-    // Aim outline.
+    // The aimed block, a warm thin box.
     if (this.highlight) {
-      gl.useProgram(this.programs.outline.prog);
-      const ou = this.programs.outline.u;
-      gl.uniformMatrix4fv(ou.uViewProj, false, viewProj);
-      gl.uniform3fv(ou.uOffset, [this.highlight.x, this.highlight.y, this.highlight.z]);
-      gl.uniform4f(ou.uColor, 0.86, 1, 1, 0.9);
+      gl.useProgram(this.outlineProgram);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.outlineProgram, 'uViewProj'), false, vp);
+      gl.uniform3f(gl.getUniformLocation(this.outlineProgram, 'uCell'), this.highlight.x, this.highlight.y, this.highlight.z);
       gl.bindVertexArray(this.outlineVao);
-      gl.drawArrays(gl.LINES, 0, this.edgeCount);
+      gl.drawArrays(gl.LINES, 0, 24);
     }
 
-    // Blended water and portal faces.
-    const waterCount = this.mesh.indices.length - solidCount;
-    if (waterCount > 0) {
-      gl.useProgram(this.programs.water.prog);
-      const wu = this.programs.water.u;
-      gl.uniformMatrix4fv(wu.uViewProj, false, viewProj);
-      gl.uniform3fv(wu.uCamera, [camera.x, camera.y, camera.z]);
-      gl.uniform3fv(wu.uFogColor, FOG);
-      gl.uniform3fv(wu.uPortal, this.portal);
-      gl.uniform1f(wu.uGlow, this.portalGlow);
-      gl.uniform1f(wu.uTime, time);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.depthMask(false);
-      gl.bindVertexArray(this.meshVao);
-      gl.drawElements(gl.TRIANGLES, waterCount, gl.UNSIGNED_INT, solidCount * 4);
-      gl.depthMask(true);
-      gl.disable(gl.BLEND);
-    }
-
+    // Blended pass: cloud sheet, lava, gate light.
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.useProgram(this.waterProgram);
+    gl.uniformMatrix4fv(gl.getUniformLocation(this.waterProgram, 'uViewProj'), false, vp);
+    gl.uniform3f(gl.getUniformLocation(this.waterProgram, 'uCamPos'), camera.x, camera.y, camera.z);
+    gl.uniform3fv(gl.getUniformLocation(this.waterProgram, 'uGate'), this.gate);
+    gl.uniform1f(gl.getUniformLocation(this.waterProgram, 'uGateGlow'), this.gateGlow);
+    gl.uniform3fv(gl.getUniformLocation(this.waterProgram, 'uFogColor'), this.fogColor);
+    gl.uniform1f(gl.getUniformLocation(this.waterProgram, 'uTime'), time);
+    gl.bindVertexArray(this.worldVao);
+    gl.drawElements(
+      gl.TRIANGLES,
+      this.indexCount - this.waterStart,
+      gl.UNSIGNED_INT,
+      this.waterStart * 4,
+    );
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
     gl.bindVertexArray(null);
   }
 }
-

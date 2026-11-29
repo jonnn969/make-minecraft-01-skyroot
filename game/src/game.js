@@ -1,194 +1,217 @@
-// The rules of SKYROOT: title / play / won, mining and building, crystal collection, the
-// portal, skyroot growth, respawning and the gravity twist. The renderer, HUD, input and
-// audio are all driven from here; main.js only steps and paints.
-
-import { B, BLOCKS, blockName } from './blocks.js';
+// EMBERFALL's rules: the title orbit, mining and placing, shard collection, the Ember Gate, the
+// crumble waves and the two ways to lose a shard. The renderer only knows geometry; everything that
+// makes it a game lives here.
+import { B, BLOCKS, blockName, isSolid } from './blocks.js';
 import {
+  CLOUD_TOP,
+  CRUMBLE_INTERVAL,
+  CRUMBLE_PER_WAVE,
+  ERUPTION_INTERVAL,
+  FALL_LINE,
   HOTBAR,
-  SKYROOT_GROWTH_INTERVAL,
-  SKYROOT_MAX_HEIGHT,
-  CRYSTAL_GOAL,
-  CAMERA_FOV,
-  REACH,
-  MOUSE_SENSITIVITY,
+  SHARD_GOAL,
 } from './config.js';
-import { generateWorld } from './worldgen.js';
-import { Player } from './player.js';
-import { Camera } from './camera.js';
 import { Renderer } from './gl.js';
 import { Hud } from './hud.js';
 import { AudioSys } from './audio.js';
 import { Input } from './input.js';
-
-const TOTAL_CRYSTALS = 5;
-const DIG_DELAY = 0.18;
-const PLACE_DELAY = 0.2;
-// Growth timing comes from config.js, so the tuning file stays the one place to change it.
-const GROWTH_TIME = SKYROOT_GROWTH_INTERVAL;
-const GROWTH_HEIGHT = SKYROOT_MAX_HEIGHT;
+import { Player } from './player.js';
+import { Camera } from './camera.js';
+import { createRandom } from './random.js';
+import { generateWorld } from './worldgen.js';
 
 const START_INVENTORY = {
-  [B.SKYROOT]: 8,
+  [B.STONE]: 20,
   [B.DIRT]: 24,
-  [B.STONE]: 18,
   [B.SAND]: 12,
   [B.WOOD]: 10,
-  [B.LEAVES]: 12,
-  [B.CANOPY]: 6,
   [B.GRASS]: 16,
-  [B.CRYSTAL]: 0,
+  [B.LEAVES]: 12,
+  [B.BASALT]: 10,
+  [B.EMBER]: 0,
 };
 
-const keyOf = (x, y, z) => `${x},${y},${z}`;
+const DIG_DELAY = 0.18;
+const PLACE_DELAY = 0.2;
+const REACH = 5;
 
-const clockText = (seconds) => {
-  const whole = Math.max(0, Math.floor(seconds));
-  const mm = String(Math.floor(whole / 60)).padStart(2, '0');
-  const ss = String(whole % 60).padStart(2, '0');
-  return `${mm}:${ss}`;
-};
+const SHARD_NOTES = [
+  'the gate stirs',
+  'the gate hums louder',
+  'light leaks through the arch',
+  'the arch is almost awake',
+];
+
+function keyOf(x, y, z) {
+  return `${x},${y},${z}`;
+}
+
+function lookAngles(from, target) {
+  const dx = target[0] - from[0];
+  const dy = target[1] - from[1];
+  const dz = target[2] - from[2];
+  const len = Math.hypot(dx, dy, dz) || 1;
+  const pitch = Math.asin(Math.max(-1, Math.min(1, dy / len)));
+  const yaw = Math.atan2(-dx, -dz);
+  return { yaw, pitch };
+}
 
 export class Game {
-  constructor({ canvas, seed = 7, document }) {
+  constructor({ canvas, seed = 7, document: doc = document }) {
     this.canvas = canvas;
-    this.document = document ?? window.document;
+    this.document = doc;
     this.seed = seed;
-    this.renderer = new Renderer().init(canvas);
-    this.hud = new Hud(this.document);
+    this.renderer = new Renderer();
+    this.renderer.init(canvas);
+    this.hud = new Hud(doc);
     this.audio = new AudioSys();
-    this.input = new Input(canvas, { sensitivity: MOUSE_SENSITIVITY });
+    this.input = new Input(canvas, { sensitivity: 0.0022 });
     this.mode = 'title';
+    this.help = false;
     this.time = 0;
     this.message = '';
     this.messageTimer = 0;
-    this.help = false;
-    this.selected = 0;
-    this.digTimer = 0;
-    this.placeTimer = 0;
     this.target = null;
-    this.meshDirty = true;
-    this.stats = { dug: 0, placed: 0 };
     this.build();
   }
 
   build() {
-    this.world = generateWorld(this.seed);
-    this.spawn = { ...this.world.meta.spawn };
-    this.player = new Player(this.world, this.spawn);
-    this.camera = new Camera();
-    this.camera.fov = CAMERA_FOV;
-    this.camera.setPosition(this.player.x, this.player.y + 1.62, this.player.z);
-    this.camera.yaw = 0;
-    this.camera.pitch = 0.04;
-    this.camera.roll = 0;
+    const world = generateWorld(this.seed);
+    this.world = world;
+    this.meta = world.meta;
+    this.spawn = this.meta.spawn;
 
-    this.crystals = 0;
-    this.crystalTotal = this.world.meta.crystals.length;
-    this.naturalCrystals = new Set(this.world.meta.crystals.map(([x, y, z]) => keyOf(x, y, z)));
-    this.portalCells = this.world.meta.portal.interior.map(([x, y, z]) => ({ x, y, z }));
-    this.portalOpen = false;
+    this.player = new Player(world);
+    this.player.reset(this.spawn);
+    this.camera = new Camera();
+    this.camera.setPosition(
+      this.spawn.x,
+      this.spawn.y + this.player.eyeHeight(),
+      this.spawn.z,
+    );
+    this.camera.yaw = this.spawn.yaw;
+    this.camera.pitch = 0.04;
+    this.camera.fov = 72;
+
+    this.shards = 0;
+    this.shardTotal = this.meta.shards.length;
+    this.naturalShards = new Set(this.meta.shards.map(([x, y, z]) => keyOf(x, y, z)));
+    this.lastCollected = null;
+    this.gateCells = this.meta.gate.interior;
+    this.gateOpen = false;
 
     this.inventory = { ...START_INVENTORY };
-    this.selected = 0;
-    this.stats = { dug: 0, placed: 0 };
+    this.slot = 0;
     this.digTimer = 0;
     this.placeTimer = 0;
-    this.meshDirty = true;
+    this.crumbleTimer = CRUMBLE_INTERVAL;
+    this.crumbleFlash = 0;
+    this.crumbleWaveCount = 0;
+    this.edgeCache = null;
+    this.eruptionTimer = ERUPTION_INTERVAL;
+    this.eruptionGlow = 0;
+    this.shakeTimer = 0;
+    this.shakeJitter = { yaw: 0, pitch: 0 };
+    this.stats = { dug: 0, placed: 0 };
+    this.meshDirty = false;
     this.target = null;
-    this.help = false;
+    this.message = '';
+    this.messageTimer = 0;
+    this.mode = 'title';
 
-    this.growth = this.world.meta.skyrootSpots.map((spot, index) => ({
-      x: spot.x,
-      y: spot.y + 1,
-      z: spot.z,
-      ticks: 0,
-      timer: 0.9 + index * 0.15,
-    }));
-
-    const portal = this.world.meta.portal;
-    this.renderer.portal = [portal.x, portal.y + 2, portal.z];
-    this.setPortalGlow(0);
-    this.renderer.world = this.world;
+    this.renderer.world = world;
+    this.renderer.gate = [this.meta.gate.x, this.meta.gate.y + 2, this.meta.gate.z];
+    this.setGateGlow(0);
     this.renderer.rebuild();
+    this.renderer.dirty = false;
   }
 
   start() {
     this.mode = 'play';
-    this.camera.setPosition(this.player.x, this.player.y + this.player.eyeHeight(), this.player.z);
-    this.camera.yaw = 0;
-    this.camera.pitch = 0.04;
-    this.camera.roll = 0;
+    this.camera.setPosition(
+      this.player.x,
+      this.player.y + this.player.eyeHeight(),
+      this.player.z,
+    );
     this.audio.resume();
-    this.audio.playPortal();
+    this.audio.playGate();
     this.input.requestLock();
-    this.toast('Find the five sky crystals. Plant skyroot to reach the floating islands.', 7);
+    this.setToast('Five Ember Shards are scattered across the islands. The edges crumble — keep moving.', 8);
   }
 
   restart() {
     this.build();
     this.mode = 'play';
-    this.camera.setPosition(this.player.x, this.player.y + this.player.eyeHeight(), this.player.z);
-    this.camera.yaw = 0;
-    this.camera.pitch = 0.04;
-    this.camera.roll = 0;
-    this.audio.resume();
-    this.audio.playPortal();
+    this.camera.setPosition(
+      this.player.x,
+      this.player.y + this.player.eyeHeight(),
+      this.player.z,
+    );
+    this.audio.playGate();
     this.input.requestLock();
-    this.toast('A new sky. Find the five crystals.', 6);
+    this.setToast('A new sunset. Find the five shards.', 6);
   }
 
-  toast(message, seconds = 3.5) {
-    this.message = message;
-    this.messageTimer = seconds;
+  setToast(text, duration = 3) {
+    this.message = text;
+    this.messageTimer = duration;
   }
 
-  setPortalGlow(crystals) {
-    this.renderer.portalGlow = this.portalOpen ? 2.3 : 0.18 + crystals * 0.34;
+  setGateGlow(shards) {
+    this.renderer.gateGlow = this.gateOpen ? 2.3 : 0.18 + shards * 0.34;
   }
 
   hudState() {
+    const crumble = this.crumbleTimer < 4 ? 'WARNING' : this.crumbleFlash > 0 ? 'CRUMBLING' : 'CALM';
+    const stats = this.stats;
+    const minutes = Math.floor(this.time / 60);
+    const seconds = Math.floor(this.time % 60);
+    const winStats = `Time ${minutes}:${String(seconds).padStart(2, '0')} · ${stats.dug} blocks mined · ${stats.placed} placed · ${this.shards} shards`;
     return {
       mode: this.mode,
-      crystals: this.crystals,
-      crystalTotal: TOTAL_CRYSTALS,
-      gravity: this.player.inverted ? 'FLIPPED' : 'NORMAL',
+      shards: this.shards,
+      shardTotal: SHARD_GOAL,
+      crumble,
+      crumbleFill: Math.max(0, Math.min(1, this.crumbleTimer / CRUMBLE_INTERVAL)),
       hotbar: HOTBAR.map((id) => ({
         id,
         name: blockName(id),
         color: BLOCKS[id].color,
         count: this.inventory[id] ?? 0,
       })),
-      slot: this.selected,
+      slot: this.slot,
       message: this.messageTimer > 0 ? this.message : '',
-      targetName: this.target ? blockName(this.target.id) : '',
-      portalOpen: this.portalOpen,
+      targetName: this.mode === 'play' && this.target ? blockName(this.target.id) : '',
+      gateOpen: this.gateOpen,
       help: this.help,
-      winStats: `Time ${clockText(this.time)} · ${this.stats.dug} blocks mined · ${this.stats.placed} placed`,
+      winStats,
     };
   }
 
   addToInventory(id) {
-    const type = id === B.GRASS ? B.DIRT : id;
-    if (type === B.AIR) return;
-    this.inventory[type] = (this.inventory[type] ?? 0) + 1;
+    const target = id === B.GRASS ? B.DIRT : id;
+    if (this.inventory[target] === undefined) return;
+    this.inventory[target] += 1;
   }
 
   overlapsCell(cell) {
     const p = this.player;
-    const r = 0.3;
     return (
-      cell.x + 1 > p.x - r &&
-      cell.x < p.x + r &&
+      cell.x + 1 > p.x - 0.3 &&
+      cell.x < p.x + 0.3 &&
       cell.y + 1 > p.y &&
       cell.y < p.y + 1.8 &&
-      cell.z + 1 > p.z - r &&
-      cell.z < p.z + r
+      cell.z + 1 > p.z - 0.3 &&
+      cell.z < p.z + 0.3
     );
   }
 
-  inPortal() {
-    if (!this.portalOpen) return false;
-    return this.portalCells.some((cell) => this.overlapsCell(cell));
+  inGate() {
+    if (!this.gateOpen) return false;
+    for (const [x, y, z] of this.gateCells) {
+      if (this.overlapsCell({ x, y, z })) return true;
+    }
+    return false;
   }
 
   tryDig() {
@@ -197,13 +220,16 @@ export class Game {
     if (!target) return;
     const block = BLOCKS[target.id];
     if (!block || !block.breakable) return;
+
+    const isNatural = this.naturalShards.has(keyOf(target.x, target.y, target.z));
     this.world.set(target.x, target.y, target.z, B.AIR);
     this.meshDirty = true;
     this.digTimer = DIG_DELAY;
-    this.stats.dug++;
     this.audio.playDig();
-    if (this.naturalCrystals.has(keyOf(target.x, target.y, target.z))) {
-      this.collectCrystal(target.x, target.y, target.z);
+    this.stats.dug += 1;
+
+    if (target.id === B.EMBER && isNatural) {
+      this.collectShard(target.x, target.y, target.z);
     } else {
       this.addToInventory(target.id);
     }
@@ -213,9 +239,10 @@ export class Game {
     if (this.placeTimer > 0) return;
     const target = this.target;
     if (!target) return;
-    const id = HOTBAR[this.selected];
-    if ((this.inventory[id] ?? 0) <= 0) {
-      this.toast(`No ${blockName(id)} left — mine some first.`);
+    const id = HOTBAR[this.slot];
+    const count = this.inventory[id] ?? 0;
+    if (count <= 0) {
+      this.setToast(`No ${blockName(id)} left — mine some first.`, 2.5);
       return;
     }
     const cell = {
@@ -225,205 +252,281 @@ export class Game {
     };
     if (this.world.get(cell.x, cell.y, cell.z) !== B.AIR) return;
     if (this.overlapsCell(cell)) return;
+
     this.world.set(cell.x, cell.y, cell.z, id);
-    this.inventory[id]--;
-    this.stats.placed++;
+    this.inventory[id] -= 1;
+    this.stats.placed += 1;
     this.placeTimer = PLACE_DELAY;
     this.meshDirty = true;
     this.audio.playPlace();
-    if (id === B.SKYROOT) {
-      this.growth.push({ x: cell.x, y: cell.y + 1, z: cell.z, ticks: 0, timer: GROWTH_TIME });
-      this.toast('Skyroot planted — it climbs on its own. Hold jump beside it to ride up.', 5);
-    }
   }
 
-  collectCrystal(x, y, z) {
+  collectShard(x, y, z) {
     this.world.set(x, y, z, B.AIR);
     this.meshDirty = true;
-    this.naturalCrystals.delete(keyOf(x, y, z));
-    this.crystals++;
-    this.inventory[B.CRYSTAL] = (this.inventory[B.CRYSTAL] ?? 0) + 1;
-    this.setPortalGlow(this.crystals);
-    this.audio.playCrystal();
-    if (this.crystals >= CRYSTAL_GOAL) {
-      this.activatePortal();
-      return;
+    this.naturalShards.delete(keyOf(x, y, z));
+    this.lastCollected = { x, y, z };
+    this.shards += 1;
+    this.inventory[B.EMBER] = (this.inventory[B.EMBER] ?? 0) + 1;
+    this.setGateGlow(this.shards);
+    this.audio.playShard();
+    this.hud.flashShard();
+
+    if (this.shards >= SHARD_GOAL) {
+      this.activateGate();
+    } else {
+      const note = SHARD_NOTES[Math.min(this.shards - 1, SHARD_NOTES.length - 1)];
+      this.setToast(`Shard ${this.shards}/${SHARD_GOAL} — ${note}`, 3.5);
     }
-    const notes = [
-      'the portal stirs',
-      'the portal hums louder',
-      'light leaks through the arch',
-      'the arch is almost awake',
-    ];
-    this.hud.flashCrystal();
-    this.toast(`Crystal ${this.crystals}/${CRYSTAL_GOAL} — ${notes[this.crystals - 1] ?? 'the arch is almost awake'}`, 4);
   }
 
-  activatePortal() {
-    for (const [x, y, z] of this.world.meta.portal.interior) {
-      this.world.set(x, y, z, B.PORTAL);
-    }
-    this.portalOpen = true;
+  activateGate() {
+    for (const [x, y, z] of this.gateCells) this.world.set(x, y, z, B.GATE);
+    this.gateOpen = true;
     this.meshDirty = true;
-    this.setPortalGlow(this.crystals);
-    this.hud.flashCrystal();
-    this.audio.playPortal();
-    this.toast('The Sky Portal is open — step through the arch.', 4);
+    this.setGateGlow(this.shards);
+    this.hud.flashShard();
+    this.audio.playGate();
+    this.setToast('The Ember Gate is open — step through the arch.', 4);
   }
 
-  collectTouchingCrystals() {
+  collectTouchingShards() {
     const p = this.player;
-    const found = [];
-    for (let y = Math.floor(p.y - 0.2); y <= Math.floor(p.y + 1.95); y++) {
-      for (let z = Math.floor(p.z - 0.55); z <= Math.floor(p.z + 0.55); z++) {
-        for (let x = Math.floor(p.x - 0.55); x <= Math.floor(p.x + 0.55); x++) {
-          if (this.naturalCrystals.has(keyOf(x, y, z))) found.push([x, y, z]);
+    const minX = Math.floor(p.x - 0.55);
+    const maxX = Math.floor(p.x + 0.55);
+    const minZ = Math.floor(p.z - 0.55);
+    const maxZ = Math.floor(p.z + 0.55);
+    const minY = Math.floor(p.y - 0.2);
+    const maxY = Math.floor(p.y + 1.95);
+    for (let x = minX; x <= maxX; x++) {
+      for (let y = minY; y <= maxY; y++) {
+        for (let z = minZ; z <= maxZ; z++) {
+          if (this.world.get(x, y, z) !== B.EMBER) continue;
+          if (!this.naturalShards.has(keyOf(x, y, z))) continue;
+          this.collectShard(x, y, z);
         }
       }
     }
-    for (const [x, y, z] of found) this.collectCrystal(x, y, z);
   }
 
-  updateGrowth(dt) {
-    const survivors = [];
-    for (const shoot of this.growth) {
-      shoot.timer -= dt;
-      let alive = true;
-      while (shoot.timer <= 0) {
-        if (shoot.y >= this.world.height - 2 || this.world.get(shoot.x, shoot.y, shoot.z) !== B.AIR) {
-          alive = false;
-          break;
-        }
-        const id = shoot.ticks >= GROWTH_HEIGHT - 1 ? B.CRYSTAL : B.SKYROOT;
-        this.world.set(shoot.x, shoot.y, shoot.z, id);
-        shoot.ticks++;
-        shoot.y++;
-        shoot.timer += GROWTH_TIME;
-        this.meshDirty = true;
-        if (shoot.ticks >= GROWTH_HEIGHT) {
-          alive = false;
-          break;
+  // A block is "edge" when it has an exposed side with nothing holding it up: an air neighbour
+  // whose own cell below is also air. The spawn platform and the gate frame are left alone.
+  edgeBlocks() {
+    if (this.edgeCache) return this.edgeCache;
+    const list = [];
+    const { width, depth, height } = this.world;
+    const spawn = this.spawn;
+    const gate = this.meta.gate;
+    for (let y = CLOUD_TOP + 3; y < height; y++) {
+      for (let z = 0; z < depth; z++) {
+        for (let x = 0; x < width; x++) {
+          const id = this.world.get(x, y, z);
+          if (id === B.AIR || id === B.EMBER) continue;
+          if (Math.abs(x - spawn.x) <= 6 && Math.abs(z - spawn.z) <= 6) continue;
+          if (Math.abs(x - gate.x) <= 4 && Math.abs(z - gate.z) <= 5) continue;
+
+          const sides = [
+            [1, 0],
+            [-1, 0],
+            [0, 1],
+            [0, -1],
+          ];
+          for (const [dx, dz] of sides) {
+            const nx = x + dx;
+            const nz = z + dz;
+            if (this.world.get(nx, y, nz) !== B.AIR) continue;
+            if (isSolid(this.world.get(nx, y - 1, nz))) continue;
+            list.push({ x, y, z });
+            break;
+          }
         }
       }
-      if (alive) survivors.push(shoot);
     }
-    this.growth = survivors;
+    // Deterministic thinning if the archipelago has an unusually ragged edge.
+    if (list.length > 400) {
+      const stride = list.length / 400;
+      const sampled = [];
+      for (let i = 0; i < 400; i++) sampled.push(list[Math.floor(i * stride)]);
+      this.edgeCache = sampled;
+    } else {
+      this.edgeCache = list;
+    }
+    return this.edgeCache;
+  }
+
+  crumbleWave() {
+    const edges = this.edgeBlocks();
+    this.crumbleWaveCount += 1;
+    const random = createRandom(7 * 7919 + this.crumbleWaveCount * 104729);
+    for (let i = 0; i < CRUMBLE_PER_WAVE && edges.length > 0; i++) {
+      const pick = Math.floor(random() * edges.length);
+      const cell = edges.splice(pick, 1)[0];
+      this.world.set(cell.x, cell.y, cell.z, B.AIR);
+    }
+    this.edgeCache = null;
+    this.meshDirty = true;
+    this.crumbleFlash = 1.5;
+    this.audio.playCrumble();
+    this.setToast('The island crumbles — blocks fall into the clouds!', 2.5);
+  }
+
+  updateEruption(dt) {
+    this.eruptionTimer -= dt;
+    if (this.eruptionTimer <= 0) {
+      this.eruptionTimer = ERUPTION_INTERVAL;
+      this.eruptionGlow = 1;
+      this.shakeTimer = 0.8;
+      this.audio.playCrumble();
+      this.setToast('Mount Ember breathes — embers rain on the islands.', 3);
+    }
+    this.eruptionGlow *= 0.92;
+    this.renderer.eruptionGlow = this.eruptionGlow;
   }
 
   respawn(reason) {
+    const lost = this.shards > 0;
+    if (lost) {
+      this.shards -= 1;
+      this.inventory[B.EMBER] = Math.max(0, this.inventory[B.EMBER] - 1);
+      // Put the shard back where it was found so the gate stays reachable after a fall.
+      if (this.lastCollected) {
+        const { x, y, z } = this.lastCollected;
+        if (this.world.get(x, y, z) === B.AIR) {
+          this.world.set(x, y, z, B.EMBER);
+          this.naturalShards.add(keyOf(x, y, z));
+          this.meshDirty = true;
+        }
+      }
+      if (this.gateOpen) {
+        for (const [x, y, z] of this.gateCells) this.world.set(x, y, z, B.AIR);
+        this.gateOpen = false;
+        this.meshDirty = true;
+      }
+      this.setGateGlow(this.shards);
+      this.setToast(`${reason} — lost one Ember Shard.`, 4);
+    } else {
+      this.setToast(reason, 4);
+    }
     this.player.reset(this.spawn);
-    this.player.vy = 0;
-    this.camera.roll = 0;
-    this.camera.setPosition(this.player.x, this.player.y + this.player.eyeHeight(), this.player.z);
-    this.audio.playJump();
-    this.toast(reason, 4);
+    this.camera.setPosition(
+      this.spawn.x,
+      this.spawn.y + this.player.eyeHeight(),
+      this.spawn.z,
+    );
+    this.audio.playFall();
   }
 
   updateTitleCamera() {
-    const angle = this.time * 0.06;
-    const cx = 62;
-    const cy = 37 + Math.sin(angle * 1.7) * 5;
-    const cz = 62;
-    this.camera.setPosition(cx + Math.cos(angle) * 64, cy + 8, cz + Math.sin(angle) * 64);
-    const tx = 52;
-    const ty = 47;
-    const tz = 52;
-    const dx = tx - this.camera.x;
-    const dy = ty - this.camera.y;
-    const dz = tz - this.camera.z;
-    const len = Math.hypot(dx, dy, dz) || 1;
-    this.camera.yaw = Math.atan2(-dx / len, -dz / len);
-    this.camera.pitch = Math.asin(dy / len);
-    this.camera.roll = 0;
+    const angle = this.time * 0.05;
+    // A wide, slow orbit that stays inside the cloud sea: from outside the world edge the sheet ends
+    // and the title view would look out over a flat void.
+    this.camera.setPosition(
+      64 + Math.cos(angle) * 62,
+      56 + Math.sin(angle * 1.7) * 3,
+      64 + Math.sin(angle) * 62,
+    );
+    const { yaw, pitch } = lookAngles([this.camera.x, this.camera.y, this.camera.z], [64, 30, 64]);
+    this.camera.yaw = yaw;
+    this.camera.pitch = pitch;
   }
 
   update(dt) {
     this.time += dt;
-    if (this.messageTimer > 0) {
-      this.messageTimer -= dt;
-      if (this.messageTimer <= 0) this.message = '';
-    }
+    if (this.messageTimer > 0) this.messageTimer = Math.max(0, this.messageTimer - dt);
+    this.digTimer = Math.max(0, this.digTimer - dt);
+    this.placeTimer = Math.max(0, this.placeTimer - dt);
 
     if (this.mode === 'title') {
-      if (this.input.consumePressed('Space') || this.input.consumePressed('Enter')) {
+      if (this.input.locked || this.input.consumePressed('Space') || this.input.consumePressed('Enter')) {
         this.start();
-      } else if (this.input.locked) {
-        this.start();
-      } else {
-        this.updateTitleCamera();
-        this.renderer.highlight = null;
-        this.hud.update(this.hudState());
-        return;
       }
-    }
-
-    if (this.mode === 'won') {
-      if (this.input.consumePressed('KeyR')) this.restart();
-      this.renderer.highlight = null;
+      this.updateTitleCamera();
       this.hud.update(this.hudState());
       return;
     }
 
-    // ---- play ----
+    if (this.mode === 'won') {
+      if (this.input.consumePressed('KeyR')) this.restart();
+      this.hud.update(this.hudState());
+      return;
+    }
+
+    // Play mode. Remove last frame's quake before the player's own look input.
+    this.camera.yaw -= this.shakeJitter.yaw;
+    this.camera.pitch -= this.shakeJitter.pitch;
+    this.shakeJitter.yaw = 0;
+    this.shakeJitter.pitch = 0;
+
     if (this.input.locked) {
       const look = this.input.consumeLook();
-      this.camera.look(look.x, look.y, this.input.sensitivity);
-    } else {
-      this.input.consumeLook();
+      this.camera.look(look.dx, look.dy);
     }
 
     const slot = this.input.takeSlot();
-    if (slot >= 0 && slot < HOTBAR.length) this.selected = slot;
-
+    if (slot >= 0) this.slot = slot;
     if (this.input.consumePressed('KeyH')) this.help = !this.help;
-    if (this.input.consumePressed('KeyR') && !this.input.locked) this.restart();
+    if (!this.input.locked && this.input.consumePressed('KeyR')) {
+      this.restart();
+      return;
+    }
 
     const move = this.input.movement();
-    const yaw = this.camera.yaw;
-    const fx = -Math.sin(yaw);
-    const fz = -Math.cos(yaw);
-    const rx = Math.cos(yaw);
-    const rz = -Math.sin(yaw);
-    const moveX = fx * move.forward + rx * move.strafe;
-    const moveZ = fz * move.forward + rz * move.strafe;
-
-    const flipped = this.player.update(dt, {
+    const sinYaw = Math.sin(this.camera.yaw);
+    const cosYaw = Math.cos(this.camera.yaw);
+    const moveX = -sinYaw * move.forward + cosYaw * move.strafe;
+    const moveZ = -cosYaw * move.forward - sinYaw * move.strafe;
+    this.player.update(dt, {
       moveX,
       moveZ,
       jump: move.jump,
       run: move.run,
     });
-    if (flipped) {
-      const message = this.player.inverted
-        ? 'GRAVITY FLIPPED — the sky pulls you up'
-        : 'GRAVITY NORMAL — the ground has you again';
-      this.toast(message, 4);
-      this.audio.playJump();
+
+    this.camera.setPosition(
+      this.player.x,
+      this.player.y + this.player.eyeHeight(),
+      this.player.z,
+    );
+
+    if (this.player.isInLava(this.world)) {
+      this.respawn('The lava took you — back to the home island.');
+    } else if (this.player.y < FALL_LINE) {
+      this.respawn('The clouds swallowed you — back to the home island.');
     }
 
-    this.camera.setPosition(this.player.x, this.player.y + this.player.eyeHeight(), this.player.z);
-    this.camera.approachFlip(this.player.inverted, dt);
+    this.crumbleTimer -= dt;
+    if (this.crumbleTimer <= 0) {
+      this.crumbleWave();
+      this.crumbleTimer = CRUMBLE_INTERVAL;
+    }
+    if (this.crumbleFlash > 0) this.crumbleFlash = Math.max(0, this.crumbleFlash - dt);
+    this.updateEruption(dt);
 
-    if (this.player.y < 0) this.respawn('The void sent you back to the portal.');
-    else if (this.player.y > this.world.height + 10) this.respawn('The sky swallowed you — back to the portal.');
+    if (this.shakeTimer > 0) {
+      this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+      this.shakeJitter.yaw = (Math.random() - 0.5) * 0.005;
+      this.shakeJitter.pitch = (Math.random() - 0.5) * 0.005;
+      this.camera.yaw += this.shakeJitter.yaw;
+      this.camera.pitch += this.shakeJitter.pitch;
+    }
 
-    if (this.digTimer > 0) this.digTimer -= dt;
-    if (this.placeTimer > 0) this.placeTimer -= dt;
-
-    this.target = this.input.locked ? this.input.target(this.world, this.camera, REACH) : null;
-    this.renderer.highlight = this.target ? { x: this.target.x, y: this.target.y, z: this.target.z } : null;
+    this.target = this.input.locked
+      ? this.input.target(this.world, this.camera, REACH)
+      : null;
+    this.renderer.highlight = this.target
+      ? { x: this.target.x, y: this.target.y, z: this.target.z }
+      : null;
 
     if (this.input.digging) this.tryDig();
     if (this.input.placing) this.tryPlace();
 
-    this.updateGrowth(dt);
-    this.collectTouchingCrystals();
+    this.collectTouchingShards();
 
-    if (this.inPortal()) {
+    if (this.inGate()) {
       this.mode = 'won';
       this.input.releaseLock();
-      this.audio.playPortal();
-      this.audio.playCrystal();
+      this.audio.playGate();
+      this.audio.playShard();
     }
 
     if (this.meshDirty) {

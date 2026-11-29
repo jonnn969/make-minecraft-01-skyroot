@@ -1,7 +1,5 @@
-// Screenshot staging. Each named scene puts the world, the player and the camera into a
-// known pose and returns nothing; main.js then paints a few frames and flips
-// window.__shotReady so the capture tool knows the picture is settled.
-
+// The four staged screenshot scenes. Each one poses the camera on a fixed vantage so the cover shows
+// the whole archipelago at once, and the others show bridging, the crater and the open gate.
 import { B } from './blocks.js';
 
 export function lookAt(camera, from, target) {
@@ -10,114 +8,99 @@ export function lookAt(camera, from, target) {
   const dy = target[1] - from[1];
   const dz = target[2] - from[2];
   const len = Math.hypot(dx, dy, dz) || 1;
-  camera.yaw = Math.atan2(-dx / len, -dz / len);
-  camera.pitch = Math.asin(dy / len);
+  camera.pitch = Math.asin(Math.max(-1, Math.min(1, dy / len)));
+  camera.yaw = Math.atan2(-dx, -dz);
 }
 
 export function groundY(world, x, z) {
   for (let y = world.height - 1; y >= 0; y--) {
-    if (world.isSolid(x, y, z)) return y;
+    if (world.isSolid(Math.floor(x), y, Math.floor(z))) return y;
   }
-  return 0;
+  return -1;
 }
 
-function prepare(game) {
+export function standAt(game, x, z) {
+  const y = groundY(game.world, x, z);
+  game.player.reset({ x, y: Math.max(0, y + 1), z });
+  game.player.grounded = true;
+}
+
+export function prepare(game) {
   game.mode = 'play';
   game.help = false;
   game.message = '';
   game.messageTimer = 0;
   game.target = null;
   game.renderer.highlight = null;
+  game.shards = 0;
   game.camera.fov = 76;
-  game.camera.roll = 0;
-  game.player.inverted = false;
-  game.crystals = 0;
+  const px = Math.floor(game.player.x);
+  const pz = Math.floor(game.player.z);
+  standAt(game, px, pz);
 }
 
-function standAt(game, x, z) {
-  const ground = groundY(game.world, x, z);
-  game.player.reset({ x: x + 0.5, y: ground + 1, z: z + 0.5 });
-  game.player.inverted = false;
-  game.camera.setPosition(game.player.x, game.player.y + 1.62, game.player.z);
+export function openGate(game) {
+  for (const [x, y, z] of game.gateCells) game.world.set(x, y, z, B.GATE);
+  game.gateOpen = true;
+  game.renderer.gate = [game.meta.gate.x, game.meta.gate.y + 2, game.meta.gate.z];
 }
 
-function growTower(game, x, z, height) {
-  const base = groundY(game.world, x, z) + 1;
-  for (let i = 0; i < height; i++) game.world.set(x, base + i, z, B.SKYROOT);
-  const tip = base + height;
-  game.world.set(x, tip, z, B.CRYSTAL);
-  game.meshDirty = true;
-  return tip;
+function homeTop(game) {
+  return game.meta.islands[0].top;
 }
-
-function openPortal(game) {
-  for (const [x, y, z] of game.world.meta.portal.interior) game.world.set(x, y, z, B.PORTAL);
-  game.portalOpen = true;
-  game.meshDirty = true;
-}
-
-const SCENES = {
-  cover(game) {
-    prepare(game);
-    game.crystals = 2;
-    standAt(game, 16, 62);
-    game.camera.fov = 74;
-    lookAt(game.camera, [12, 30, 66], [48, 43, 45]);
-    const crystal = game.world.meta.crystals[0];
-    if (crystal) game.renderer.highlight = { x: crystal[0], y: crystal[1], z: crystal[2] };
-  },
-
-  skyroot(game) {
-    prepare(game);
-    game.crystals = 1;
-    const tip = growTower(game, 26, 30, 12);
-    growTower(game, 33, 35, 5);
-    const base = groundY(game.world, 32, 34);
-    game.world.set(32, base + 1, 34, B.DIRT);
-    game.world.set(32, base + 2, 34, B.SAND);
-    standAt(game, 13, 18);
-    game.camera.fov = 72;
-    const camY = groundY(game.world, 11, 15) + 3.2;
-    lookAt(game.camera, [11, camY, 15], [30, 44, 34]);
-    game.renderer.highlight = { x: 26, y: tip, z: 30 };
-    game.toast('Hold Space beside a skyroot tower to ride it up.', 30);
-  },
-
-  flip(game) {
-    prepare(game);
-    game.crystals = 3;
-    game.player.reset({ x: 58, y: 38.2, z: 52 });
-    game.player.inverted = true;
-    game.camera.fov = 82;
-    lookAt(game.camera, [60, 38.6, 54], [47, 42, 44]);
-    game.camera.roll = Math.PI;
-    const crystal = game.world.meta.crystals[0];
-    if (crystal) game.renderer.highlight = { x: crystal[0], y: crystal[1], z: crystal[2] };
-    game.toast('GRAVITY FLIPPED — the sky pulls you up', 30);
-  },
-
-  portal(game) {
-    prepare(game);
-    game.crystals = 5;
-    openPortal(game);
-    for (const x of [65, 75]) {
-      const ground = groundY(game.world, x, 64);
-      game.world.set(x, ground + 1, 64, B.STONE);
-      game.world.set(x, ground + 2, 64, B.CRYSTAL);
-    }
-    standAt(game, 70, 74);
-    const base = game.world.meta.portal.y;
-    game.camera.fov = 72;
-    lookAt(game.camera, [76, base + 3.6, 73], [70, base + 2.6, 61]);
-    game.renderer.highlight = null;
-  },
-};
 
 export function stageShot(name, game) {
-  const scene = SCENES[name] ?? SCENES.cover;
-  scene(game);
-  game.setPortalGlow(game.crystals);
-  game.meshDirty = true;
+  prepare(game);
+  const camera = game.camera;
+  const gateBase = game.meta.gate.y;
+
+  switch (name) {
+    case 'bridge': {
+      game.shards = 1;
+      const top = homeTop(game);
+      for (let z = 20; z >= 12; z--) game.world.set(32, top, z, B.STONE);
+      standAt(game, 32, 24);
+      lookAt(camera, [42, top + 7, 30], [30, top + 1, 13]);
+      camera.fov = 72;
+      game.renderer.highlight = { x: 32, y: top, z: 12 };
+      game.setToast('Build bridges — the islands crumble behind you.', 30);
+      break;
+    }
+    case 'volcano': {
+      game.shards = 4;
+      const summitY = game.meta.volcano.summitY;
+      const skirtTop = groundY(game.world, 58, 70);
+      game.player.reset({ x: 58, y: skirtTop + 1, z: 70 });
+      lookAt(camera, [50, summitY + 2, 82], [64, summitY - 2, 64]);
+      camera.fov = 72;
+      game.renderer.highlight = { x: 64, y: summitY - 2, z: 64 };
+      game.setToast('Four shards — one more, then the gate.', 30);
+      break;
+    }
+    case 'gate': {
+      game.shards = 5;
+      openGate(game);
+      game.player.reset({ x: 64, y: gateBase + 1, z: 84 });
+      lookAt(camera, [70, gateBase + 3, 88], [64, gateBase + 2, 78]);
+      camera.fov = 72;
+      game.renderer.highlight = null;
+      break;
+    }
+    case 'cover':
+    default: {
+      game.shards = 2;
+      const top = homeTop(game);
+      game.player.reset({ x: 32, y: top + 1, z: 44 });
+      lookAt(camera, [4, top + 22, 24], [64, 32, 64]);
+      camera.fov = 74;
+      game.renderer.highlight = null;
+      game.messageTimer = 0;
+      break;
+    }
+  }
+
+  game.setGateGlow(game.shards);
+  game.renderer.world = game.world;
   game.renderer.rebuild();
   game.hud.update(game.hudState());
 }

@@ -1,9 +1,5 @@
-// The SKYROOT block palette. Everything the world is made of lives here: an id, a
-// display name, a base colour, how much it glows, and the three questions the mesher
-// and the player ask — is it solid, is it see-through, can I mine it.
-//
-// The palette is deliberately small and cool-toned: teal skywood, mint canopy, cyan
-// crystal and a violet portal, so the whole game reads as one twilight sky.
+// Block registry for EMBERFALL, tuned to the sunset palette: warm grass, gold sand, dark basalt,
+// glowing ember crystal, molten lava and the gold gate. Ids are stable and stored in the voxel grid.
 
 export const B = {
   AIR: 0,
@@ -13,35 +9,36 @@ export const B = {
   SAND: 4,
   WOOD: 5,
   LEAVES: 6,
-  WATER: 7,
-  CRYSTAL: 8,
-  SKYROOT: 9,
-  CANOPY: 10,
-  PORTAL: 11,
+  CLOUD: 7,
+  EMBER: 8,
+  BASALT: 9,
+  LAVA: 10,
+  GATE: 11,
   BEDROCK: 12,
 };
 
-// Indexed by block id. Every entry has the same shape so the renderer and the game can
-// read fields without guarding: name, color [r,g,b] 0-255, emissive 0..1, solid,
-// transparent, breakable.
+function block(name, color, emissive, solid, transparent, breakable) {
+  return { name, color, emissive, solid, transparent, breakable };
+}
+
 export const BLOCKS = [
-  { name: 'Air', color: [0, 0, 0], emissive: 0, solid: false, transparent: true, breakable: false },
-  { name: 'Grass', color: [96, 168, 78], emissive: 0, solid: true, transparent: false, breakable: true },
-  { name: 'Dirt', color: [134, 92, 58], emissive: 0, solid: true, transparent: false, breakable: true },
-  { name: 'Stone', color: [124, 130, 142], emissive: 0, solid: true, transparent: false, breakable: true },
-  { name: 'Sand', color: [214, 195, 132], emissive: 0, solid: true, transparent: false, breakable: true },
-  { name: 'Skyroot Wood', color: [72, 132, 116], emissive: 0, solid: true, transparent: false, breakable: true },
-  { name: 'Sky Leaves', color: [86, 190, 150], emissive: 0, solid: true, transparent: false, breakable: true },
-  { name: 'Sky Water', color: [64, 156, 196], emissive: 0.05, solid: false, transparent: true, breakable: false },
-  { name: 'Sky Crystal', color: [122, 246, 255], emissive: 0.85, solid: true, transparent: false, breakable: true },
-  { name: 'Skyroot', color: [94, 232, 206], emissive: 0.45, solid: true, transparent: false, breakable: true },
-  { name: 'Sky Canopy', color: [128, 255, 212], emissive: 0.6, solid: true, transparent: false, breakable: true },
-  { name: 'Sky Portal', color: [176, 130, 255], emissive: 0.9, solid: false, transparent: true, breakable: false },
-  { name: 'Bedrock', color: [48, 52, 64], emissive: 0, solid: true, transparent: false, breakable: false },
+  block('Air', [0, 0, 0], 0, false, true, false),
+  block('Ember Grass', [112, 172, 74], 0, true, false, true),
+  block('Dirt', [142, 96, 58], 0, true, false, true),
+  block('Stone', [136, 128, 118], 0, true, false, true),
+  block('Gold Sand', [222, 192, 122], 0, true, false, true),
+  block('Ember Wood', [96, 62, 36], 0, true, false, true),
+  block('Ember Leaves', [238, 162, 62], 0.25, true, false, true),
+  block('Cloud', [246, 240, 232], 0.05, false, true, false),
+  block('Ember Shard', [255, 140, 40], 0.9, true, false, true),
+  block('Basalt', [52, 50, 58], 0, true, false, true),
+  block('Lava', [255, 92, 22], 1.0, false, true, false),
+  block('Ember Gate', [255, 212, 92], 0.95, false, true, false),
+  block('Bedrock', [40, 40, 48], 0, true, false, false),
 ];
 
-// Out-of-range ids are treated as solid and opaque, so a bug in the generator reads as
-// rock rather than as a hole in the world you can fall through.
+// Unknown ids are treated as solid walls, never transparent and unnamed: a bad cell cannot open a
+// hole in the world or crash a raycast.
 export function isSolid(id) {
   const b = BLOCKS[id];
   return b ? b.solid : true;

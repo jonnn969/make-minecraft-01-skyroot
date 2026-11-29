@@ -1,23 +1,23 @@
-// Keyboard, mouse and pointer lock, plus the voxel raycast the mining and building use.
-// The DDA march walks cell boundaries instead of sampling points, so it always reports the
-// exact block under the crosshair and the face it entered through.
+// Keyboard, mouse and pointer-lock input, plus the voxel DDA raycast that finds the block the player
+// is looking at. The raycast walks grid cells Amanatides & Woo style, so it never misses thin walls.
+import { isSolid } from './blocks.js';
 
 export function raycast(world, origin, dir, maxDistance = 5) {
-  let dx = dir[0];
-  let dy = dir[1];
-  let dz = dir[2];
-  const len = Math.hypot(dx, dy, dz);
-  if (len === 0) return null;
-  dx /= len;
-  dy /= len;
-  dz /= len;
+  const length = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+  const dx = dir[0] / length;
+  const dy = dir[1] / length;
+  const dz = dir[2] / length;
+  const ox = origin[0];
+  const oy = origin[1];
+  const oz = origin[2];
 
-  let x = Math.floor(origin[0]);
-  let y = Math.floor(origin[1]);
-  let z = Math.floor(origin[2]);
+  let x = Math.floor(ox);
+  let y = Math.floor(oy);
+  let z = Math.floor(oz);
 
-  if (world.isSolid(x, y, z)) {
-    return { x, y, z, id: world.get(x, y, z), normal: [0, 0, 0], distance: 0 };
+  const idHere = world.get(x, y, z);
+  if (isSolid(idHere)) {
+    return { x, y, z, id: idHere, normal: [0, 0, 0], distance: 0 };
   }
 
   const stepX = dx > 0 ? 1 : dx < 0 ? -1 : 0;
@@ -28,45 +28,42 @@ export function raycast(world, origin, dir, maxDistance = 5) {
   const tDeltaY = stepY === 0 ? Infinity : Math.abs(1 / dy);
   const tDeltaZ = stepZ === 0 ? Infinity : Math.abs(1 / dz);
 
-  let tMaxX =
-    stepX === 0 ? Infinity : stepX > 0 ? (x + 1 - origin[0]) * tDeltaX : (origin[0] - x) * tDeltaX;
-  let tMaxY =
-    stepY === 0 ? Infinity : stepY > 0 ? (y + 1 - origin[1]) * tDeltaY : (origin[1] - y) * tDeltaY;
-  let tMaxZ =
-    stepZ === 0 ? Infinity : stepZ > 0 ? (z + 1 - origin[2]) * tDeltaZ : (origin[2] - z) * tDeltaZ;
+  let tMaxX = stepX === 0 ? Infinity : stepX > 0 ? (x + 1 - ox) / dx : (ox - x) / -dx;
+  let tMaxY = stepY === 0 ? Infinity : stepY > 0 ? (y + 1 - oy) / dy : (oy - y) / -dy;
+  let tMaxZ = stepZ === 0 ? Infinity : stepZ > 0 ? (z + 1 - oz) / dz : (oz - z) / -dz;
 
   let normal = [0, 0, 0];
   for (let i = 0; i < 512; i++) {
-    let distance;
+    let t;
     if (tMaxX < tMaxY && tMaxX < tMaxZ) {
       x += stepX;
-      distance = tMaxX;
+      t = tMaxX;
       tMaxX += tDeltaX;
       normal = [-stepX, 0, 0];
     } else if (tMaxY < tMaxZ) {
       y += stepY;
-      distance = tMaxY;
+      t = tMaxY;
       tMaxY += tDeltaY;
       normal = [0, -stepY, 0];
     } else {
       z += stepZ;
-      distance = tMaxZ;
+      t = tMaxZ;
       tMaxZ += tDeltaZ;
       normal = [0, 0, -stepZ];
     }
-    if (distance > maxDistance) return null;
-    if (world.isSolid(x, y, z)) {
-      return { x, y, z, id: world.get(x, y, z), normal, distance };
+    if (t > maxDistance) return null;
+    const id = world.get(x, y, z);
+    if (isSolid(id)) {
+      return { x, y, z, id, normal, distance: t };
     }
   }
   return null;
 }
 
 export class Input {
-  constructor(canvas, options = {}) {
+  constructor(canvas, { sensitivity = 0.0022, onSlot = null } = {}) {
     this.canvas = canvas;
-    this.document = canvas.ownerDocument ?? document;
-    this.sensitivity = options.sensitivity ?? 0.0022;
+    this.sensitivity = sensitivity;
     this.keys = new Set();
     this.pressed = new Set();
     this.lookX = 0;
@@ -75,92 +72,114 @@ export class Input {
     this.placing = false;
     this.slot = -1;
     this.locked = false;
+    this.skipMoves = 0;
+    this.onSlot = onSlot;
 
-    this.onKeyDown = (event) => {
-      if (!event.repeat) this.pressed.add(event.code);
-      this.keys.add(event.code);
-      if (/^Digit[1-9]$/.test(event.code)) this.slot = Number(event.code.slice(5)) - 1;
-      if (event.code === 'Space' || event.code.startsWith('Arrow')) event.preventDefault();
-    };
-    this.onKeyUp = (event) => {
-      this.keys.delete(event.code);
-    };
-    this.onBlur = () => {
-      this.keys.clear();
-      this.digging = false;
-      this.placing = false;
-    };
-    this.onMouseDown = (event) => {
-      if (!this.locked) {
-        this.requestLock();
-        event.preventDefault();
-        return;
-      }
-      if (event.button === 0) this.digging = true;
-      if (event.button === 2) this.placing = true;
-      event.preventDefault();
-    };
-    this.onMouseUp = (event) => {
-      if (event.button === 0) this.digging = false;
-      if (event.button === 2) this.placing = false;
-    };
-    this.onContextMenu = (event) => event.preventDefault();
-    this.onMouseMove = (event) => {
-      if (!this.locked) return;
-      this.lookX += event.movementX ?? 0;
-      this.lookY += event.movementY ?? 0;
-    };
-    this.onLockChange = () => {
-      this.locked = this.document.pointerLockElement === this.canvas;
-      if (!this.locked) {
+    this.handlers = {
+      keydown: (event) => {
+        if (!this.keys.has(event.code)) this.pressed.add(event.code);
+        this.keys.add(event.code);
+        const match = /^Digit([1-9])$/.exec(event.code);
+        if (match) {
+          this.takeSlot();
+          this.slot = Number(match[1]) - 1;
+          if (this.onSlot) this.onSlot(this.slot);
+        }
+        if (event.code === 'Space' || event.code.startsWith('Arrow')) event.preventDefault();
+      },
+      keyup: (event) => {
+        this.keys.delete(event.code);
+      },
+      blur: () => {
+        this.keys.clear();
         this.digging = false;
         this.placing = false;
-      }
+      },
+      mousedown: (event) => {
+        if (!this.locked) {
+          this.requestLock();
+          return;
+        }
+        if (event.button === 0) this.digging = true;
+        else if (event.button === 2) this.placing = true;
+        event.preventDefault();
+      },
+      mouseup: (event) => {
+        if (event.button === 0) this.digging = false;
+        else if (event.button === 2) this.placing = false;
+      },
+      contextmenu: (event) => {
+        event.preventDefault();
+      },
+      mousemove: (event) => {
+        if (!this.locked) return;
+        // Entering pointer lock can report the cursor's screen position as one huge movement; the
+        // first couple of events are discarded and any remaining jump is clamped so the view never
+        // snaps. Real mouse motion below the clamp is untouched.
+        if (this.skipMoves > 0) {
+          this.skipMoves -= 1;
+          return;
+        }
+        const mx = event.movementX ?? 0;
+        const my = event.movementY ?? 0;
+        if (Math.abs(mx) > 100 || Math.abs(my) > 100) return;
+        this.lookX += mx;
+        this.lookY += my;
+      },
+      pointerlockchange: () => {
+        this.locked = document.pointerLockElement === this.canvas;
+        if (this.locked) {
+          this.lookX = 0;
+          this.lookY = 0;
+          this.skipMoves = 2;
+        } else {
+          this.digging = false;
+          this.placing = false;
+        }
+      },
     };
 
-    const doc = this.document;
-    window.addEventListener('keydown', this.onKeyDown);
-    window.addEventListener('keyup', this.onKeyUp);
-    window.addEventListener('blur', this.onBlur);
-    canvas.addEventListener('mousedown', this.onMouseDown);
-    window.addEventListener('mouseup', this.onMouseUp);
-    canvas.addEventListener('contextmenu', this.onContextMenu);
-    doc.addEventListener('mousemove', this.onMouseMove);
-    doc.addEventListener('pointerlockchange', this.onLockChange);
+    // Keys belong to the window: the canvas cannot hold focus while the pointer is locked, so a
+    // canvas-only listener would swallow WASD and Space in the middle of play.
+    for (const [name, handler] of Object.entries(this.handlers)) {
+      if (name === 'keydown' || name === 'keyup' || name === 'blur') window.addEventListener(name, handler);
+      else if (name === 'pointerlockchange') document.addEventListener(name, handler);
+      else this.canvas.addEventListener(name, handler);
+    }
   }
 
   requestLock() {
-    const canvas = this.canvas;
-    if (!canvas.requestPointerLock) return;
     try {
-      const result = canvas.requestPointerLock();
+      const result = this.canvas.requestPointerLock();
       if (result && typeof result.catch === 'function') result.catch(() => {});
     } catch {
-      // A browser may refuse without a fresh gesture; the next click tries again.
+      // A browser without pointer lock still plays with clicks; nothing to recover.
     }
   }
 
   releaseLock() {
-    const doc = this.document;
-    if (doc.pointerLockElement === this.canvas && doc.exitPointerLock) doc.exitPointerLock();
+    try {
+      document.exitPointerLock?.();
+    } catch {
+      // ignore
+    }
   }
 
   consumeLook() {
-    const out = { x: this.lookX, y: this.lookY };
+    const dx = this.lookX;
+    const dy = this.lookY;
     this.lookX = 0;
     this.lookY = 0;
-    return out;
+    return { dx, dy };
   }
 
   movement() {
-    const keys = this.keys;
-    const forward = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-    const strafe = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+    const on = (codes) => codes.some((code) => this.keys.has(code));
     return {
-      forward,
-      strafe,
-      jump: keys.has('Space'),
-      run: keys.has('ShiftLeft') || keys.has('ShiftRight'),
+      forward: (on(['KeyW', 'ArrowUp']) ? 1 : 0) - (on(['KeyS', 'ArrowDown']) ? 1 : 0),
+      strafe: (on(['KeyD', 'ArrowRight']) ? 1 : 0) - (on(['KeyA', 'ArrowLeft']) ? 1 : 0),
+      jump: on(['Space']),
+      run: on(['ShiftLeft', 'ShiftRight']),
     };
   }
 
@@ -181,14 +200,12 @@ export class Input {
   }
 
   dispose() {
-    const doc = this.document;
-    window.removeEventListener('keydown', this.onKeyDown);
-    window.removeEventListener('keyup', this.onKeyUp);
-    window.removeEventListener('blur', this.onBlur);
-    this.canvas.removeEventListener('mousedown', this.onMouseDown);
-    window.removeEventListener('mouseup', this.onMouseUp);
-    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
-    doc.removeEventListener('mousemove', this.onMouseMove);
-    doc.removeEventListener('pointerlockchange', this.onLockChange);
+    for (const [name, handler] of Object.entries(this.handlers)) {
+      if (name === 'keydown' || name === 'keyup' || name === 'blur') window.removeEventListener(name, handler);
+      else if (name === 'pointerlockchange') document.removeEventListener(name, handler);
+      else this.canvas.removeEventListener(name, handler);
+    }
+    this.keys.clear();
+    this.pressed.clear();
   }
 }

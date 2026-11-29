@@ -1,6 +1,6 @@
 [
   { "name": "1-start.jpg", "query": "?shot=cover&seed=7" },
-  { "name": "2-play.jpg", "query": "?shot=skyroot&seed=7" },
-  { "name": "3-end.jpg", "query": "?shot=flip&seed=7" },
-  { "name": "4-portal.jpg", "query": "?shot=portal&seed=7" }
+  { "name": "2-play.jpg", "query": "?shot=bridge&seed=7" },
+  { "name": "3-end.jpg", "query": "?shot=volcano&seed=7" },
+  { "name": "4-portal.jpg", "query": "?shot=gate&seed=7" }
 ]
